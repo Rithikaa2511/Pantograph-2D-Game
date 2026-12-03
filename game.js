@@ -53,6 +53,20 @@
     height: 54
   });
 
+  const PLAYER_PHYSICS = Object.freeze({
+    MAX_SPEED: 310,
+    GROUND_ACCEL: 2100,
+    GROUND_DECEL: 2400,
+    AIR_ACCEL: 1500,
+    AIR_DECEL: 900,
+    GRAVITY: 1500,
+    JUMP_VELOCITY: -620,
+    MAX_FALL_SPEED: 900,
+    BOUND_LEFT: 94,
+    BOUND_RIGHT: 1186,
+    BOUND_TOP: 62
+  });
+
   // Single-screen quarry geometry defined in 1280x720 virtual world coordinates.
   const QUARRY_PLATFORMS = Object.freeze([
     {
@@ -191,6 +205,13 @@
     ashMotes: [],
     glints: [],
     player: null,
+    input: {
+      left: false,
+      right: false,
+      up: false,
+      jump: false,
+      jumpBuffered: false
+    },
     state: {
       current: GAME_STATES.BOOT,
       previous: null,
@@ -324,22 +345,108 @@
   }
 
   /**
+   * Resets all directional and jump input flags (used on window blur or state pause).
+   */
+  function resetInputState() {
+    engine.input.left = false;
+    engine.input.right = false;
+    engine.input.up = false;
+    engine.input.jump = false;
+    engine.input.jumpBuffered = false;
+  }
+
+  /**
+   * Maps keyboard events to movement flags without interfering with browser/system shortcuts.
+   * @param {KeyboardEvent} event
+   * @param {boolean} isDown
+   */
+  function handleKeyEvent(event, isDown) {
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+
+    const activeTag = document.activeElement && document.activeElement.tagName;
+    if (activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT") {
+      return;
+    }
+
+    const code = event.code;
+    const key = event.key ? event.key.toLowerCase() : "";
+
+    if (code === "KeyA" || code === "ArrowLeft" || key === "a" || key === "arrowleft") {
+      engine.input.left = isDown;
+      if (code === "ArrowLeft" || key === "arrowleft") {
+        event.preventDefault();
+      }
+      return;
+    }
+
+    if (code === "KeyD" || code === "ArrowRight" || key === "d" || key === "arrowright") {
+      engine.input.right = isDown;
+      if (code === "ArrowRight" || key === "arrowright") {
+        event.preventDefault();
+      }
+      return;
+    }
+
+    if (code === "KeyW" || code === "ArrowUp" || key === "w" || key === "arrowup") {
+      engine.input.up = isDown;
+      if (code === "ArrowUp" || key === "arrowup") {
+        event.preventDefault();
+      }
+      return;
+    }
+
+    if (code === "Space" || key === " ") {
+      if (isDown && !event.repeat && !engine.input.jump) {
+        engine.input.jumpBuffered = true;
+      }
+      engine.input.jump = isDown;
+      event.preventDefault();
+      return;
+    }
+
+    if (isDown && (code === "Enter" || key === "enter") && engine.state.current === GAME_STATES.TITLE) {
+      setState(GAME_STATES.PLAYING);
+    }
+  }
+
+  /**
+   * Registers keyboard and focus-loss listeners cleanly.
+   */
+  function setupInputListeners() {
+    window.addEventListener("keydown", (event) => handleKeyEvent(event, true));
+    window.addEventListener("keyup", (event) => handleKeyEvent(event, false));
+    window.addEventListener("blur", resetInputState);
+  }
+
+  /**
    * Creates the custom explorer character anchored on the starting quarry platform.
    */
   function createPlayer() {
     const platform =
       QUARRY_PLATFORMS.find((p) => p.id === PLAYER_SPAWN.platformId) || QUARRY_PLATFORMS[0];
+    const startX = platform.x + PLAYER_SPAWN.offsetX;
+    const startY = platform.y;
 
     engine.player = {
-      x: platform.x + PLAYER_SPAWN.offsetX,
-      y: platform.y,
+      x: startX,
+      y: startY,
+      prevX: startX,
+      prevY: startY,
+      vx: 0,
+      vy: 0,
       width: PLAYER_SPAWN.width,
       height: PLAYER_SPAWN.height,
       facing: 1,
+      onGround: true,
+      groundY: startY,
       anim: {
         state: "idle",
         timer: 0,
         breathPhase: 0,
+        walkPhase: 0,
+        stride: 0,
         glowPulse: 1,
         blinkCooldown: 3.4,
         blinkProgress: 0
@@ -348,16 +455,97 @@
   }
 
   /**
-   * Advances subtle idle breathing, cloak sway, and visor glow cycles.
-   * Structured so future movement/jump states can plug into anim.state cleanly.
+   * Moves a scalar value toward a target by at most maxDelta.
+   * @param {number} current
+   * @param {number} target
+   * @param {number} maxDelta
+   * @returns {number}
+   */
+  function moveToward(current, target, maxDelta) {
+    if (Math.abs(target - current) <= maxDelta) {
+      return target;
+    }
+    return current + Math.sign(target - current) * maxDelta;
+  }
+
+  /**
+   * Applies horizontal acceleration/deceleration and updates character facing direction.
+   * @param {object} player
+   * @param {number} moveDir
    * @param {number} dt
    */
-  function updatePlayer(dt) {
-    const player = engine.player;
-    if (!player) {
-      return;
+  function applyHorizontalMovement(player, moveDir, dt) {
+    if (moveDir !== 0) {
+      player.facing = moveDir;
     }
 
+    const targetVx = moveDir * PLAYER_PHYSICS.MAX_SPEED;
+    const accel = player.onGround
+      ? (moveDir !== 0 ? PLAYER_PHYSICS.GROUND_ACCEL : PLAYER_PHYSICS.GROUND_DECEL)
+      : (moveDir !== 0 ? PLAYER_PHYSICS.AIR_ACCEL : PLAYER_PHYSICS.AIR_DECEL);
+
+    player.vx = moveToward(player.vx, targetVx, accel * dt);
+    player.x += player.vx * dt;
+  }
+
+  /**
+   * Applies jump impulse and gravity integration.
+   * Vertical climbing via W / Up Arrow is reserved for pantograph/climbable structures in later phases.
+   * @param {object} player
+   * @param {number} dt
+   */
+  function applyVerticalMovement(player, dt) {
+    if (engine.input.jumpBuffered && player.onGround) {
+      player.vy = PLAYER_PHYSICS.JUMP_VELOCITY;
+      player.onGround = false;
+    }
+    engine.input.jumpBuffered = false;
+
+    // W / Up Arrow is tracked cleanly in engine.input.up; upward climb awaits climbable linkages.
+    player.vy = Math.min(player.vy + PLAYER_PHYSICS.GRAVITY * dt, PLAYER_PHYSICS.MAX_FALL_SPEED);
+    player.y += player.vy * dt;
+  }
+
+  /**
+   * Constrains player within horizontal/top quarry bounds and Phase 4 ground floor.
+   * Structured as a standalone pass ready for Phase 5 platform collision resolution.
+   * @param {object} player
+   */
+  function constrainPlayerToBounds(player) {
+    if (player.x < PLAYER_PHYSICS.BOUND_LEFT) {
+      player.x = PLAYER_PHYSICS.BOUND_LEFT;
+      if (player.vx < 0) {
+        player.vx = 0;
+      }
+    } else if (player.x > PLAYER_PHYSICS.BOUND_RIGHT) {
+      player.x = PLAYER_PHYSICS.BOUND_RIGHT;
+      if (player.vx > 0) {
+        player.vx = 0;
+      }
+    }
+
+    if (player.y < PLAYER_PHYSICS.BOUND_TOP) {
+      player.y = PLAYER_PHYSICS.BOUND_TOP;
+      if (player.vy < 0) {
+        player.vy = 0;
+      }
+    }
+
+    if (player.y >= player.groundY) {
+      player.y = player.groundY;
+      player.vy = 0;
+      player.onGround = true;
+    } else {
+      player.onGround = false;
+    }
+  }
+
+  /**
+   * Updates idle, walking, and airborne animation timers on the player.
+   * @param {object} player
+   * @param {number} dt
+   */
+  function updatePlayerAnimation(player, dt) {
     const anim = player.anim;
     anim.timer += dt;
     anim.breathPhase += dt * 2.3;
@@ -372,6 +560,48 @@
         anim.blinkCooldown = 3.2 + Math.random() * 2.8;
       }
     }
+
+    const absVx = Math.abs(player.vx);
+    if (!player.onGround) {
+      anim.state = player.vy < 0 ? "jump" : "fall";
+      anim.stride = moveToward(anim.stride, 0.35, dt * 4);
+      return;
+    }
+
+    if (absVx > 14) {
+      anim.state = "walk";
+      const speedFactor = absVx / PLAYER_PHYSICS.MAX_SPEED;
+      anim.walkPhase += dt * (8.5 + speedFactor * 4.5);
+      anim.stride = moveToward(anim.stride, speedFactor, dt * 10);
+    } else {
+      anim.state = "idle";
+      anim.stride = moveToward(anim.stride, 0, dt * 10);
+    }
+  }
+
+  /**
+   * Updates player movement, gravity, world clamping, and animation state.
+   * @param {number} dt
+   */
+  function updatePlayer(dt) {
+    const player = engine.player;
+    if (!player) {
+      return;
+    }
+
+    if (engine.state.current === GAME_STATES.BOOT || engine.state.current === GAME_STATES.PAUSED) {
+      updatePlayerAnimation(player, dt);
+      return;
+    }
+
+    player.prevX = player.x;
+    player.prevY = player.y;
+
+    const moveDir = (engine.input.right ? 1 : 0) - (engine.input.left ? 1 : 0);
+    applyHorizontalMovement(player, moveDir, dt);
+    applyVerticalMovement(player, dt);
+    constrainPlayerToBounds(player);
+    updatePlayerAnimation(player, dt);
   }
 
   /**
@@ -391,6 +621,7 @@
     resizeCanvas();
     createAtmosphericParticles();
     createPlayer();
+    setupInputListeners();
     window.addEventListener("resize", resizeCanvas);
 
     setState(GAME_STATES.TITLE);
@@ -1061,7 +1292,7 @@
   }
 
   /**
-   * Computes current animation offsets for the player from anim state.
+   * Computes current animation offsets for the player from anim and velocity state.
    * Centralized here so future movement/jump states can drive body parts cleanly.
    * @param {object} player
    * @returns {object}
@@ -1070,28 +1301,68 @@
     const anim = player.anim;
     const breath = Math.sin(anim.breathPhase);
     const blinkCurve = Math.sin(anim.blinkProgress * Math.PI);
+    const stride = anim.stride;
+    const walkSin = Math.sin(anim.walkPhase);
+    const walkCos = Math.cos(anim.walkPhase);
+    const walkBounce = -Math.abs(walkSin) * 2.2 * stride;
+    const isAirborne = !player.onGround;
+
+    let legFrontX = walkSin * 5.2 * stride;
+    let legRearX = -walkSin * 5.2 * stride;
+    let legFrontY = -Math.max(0, -walkCos) * 3.2 * stride;
+    let legRearY = -Math.max(0, walkCos) * 3.2 * stride;
+    let bodyTilt = 0.075 * stride;
+    let cloakSway = Math.sin(anim.timer * 1.85) * 2.4 * (1 - stride) -
+      (6.5 + Math.sin(anim.walkPhase * 2) * 1.8) * stride;
+    let armY = Math.sin(anim.breathPhase + 0.4) * 1.05 * (1 - stride) + walkBounce * 0.6;
+    let armSwingX = -walkSin * 3 * stride;
+
+    if (isAirborne) {
+      const airRatio = Math.max(-1, Math.min(1, player.vy / 550));
+      legFrontX = 2.5;
+      legRearX = -3.2;
+      legFrontY = player.vy < 0 ? -3.2 : -1.2;
+      legRearY = player.vy < 0 ? -1.4 : -3.4;
+      bodyTilt = airRatio * 0.06;
+      cloakSway = player.vy < 0 ? -4.5 : -9.5;
+      armY = player.vy < 0 ? -2.2 : 1.4;
+      armSwingX = player.vy < 0 ? 1.8 : -1.5;
+    }
+
+    const heightAboveGround = Math.max(0, player.groundY - player.y);
 
     return {
-      breathY: breath * 1.35,
-      headBobY: Math.sin(anim.breathPhase - 0.5) * 1.15,
-      cloakSway: Math.sin(anim.timer * 1.85) * 2.4,
-      armY: Math.sin(anim.breathPhase + 0.4) * 1.05,
+      breathY: breath * 1.35 * (1 - stride * 0.65) + walkBounce,
+      headBobY: Math.sin(anim.breathPhase - 0.5) * 1.15 * (1 - stride * 0.5) + walkBounce * 0.75,
+      cloakSway,
+      armY,
+      armSwingX,
+      bodyTilt,
+      legFrontX,
+      legRearX,
+      legFrontY,
+      legRearY,
+      heightAboveGround,
+      shadowScale: Math.max(0.45, 1 - heightAboveGround / 220),
+      shadowAlpha: Math.max(0.22, 1 - heightAboveGround / 180),
       glow: anim.glowPulse,
       visorScaleY: Math.max(0.22, 1 - blinkCurve * 0.78)
     };
   }
 
   /**
-   * Draws the contact shadow and subtle vitric reflection directly beneath the player.
+   * Draws the contact shadow and subtle vitric reflection on the ground beneath the player.
    * @param {CanvasRenderingContext2D} ctx
    * @param {object} pose
    */
   function renderPlayerGroundShadow(ctx, pose) {
     ctx.save();
+    ctx.translate(0, pose.heightAboveGround);
+    ctx.scale(pose.shadowScale, pose.shadowScale);
 
     const shadowGrad = ctx.createRadialGradient(0, 1, 2, 0, 1, 20);
-    shadowGrad.addColorStop(0, "rgba(2, 3, 6, 0.78)");
-    shadowGrad.addColorStop(0.6, "rgba(2, 3, 6, 0.35)");
+    shadowGrad.addColorStop(0, `rgba(2, 3, 6, ${0.78 * pose.shadowAlpha})`);
+    shadowGrad.addColorStop(0.6, `rgba(2, 3, 6, ${0.35 * pose.shadowAlpha})`);
     shadowGrad.addColorStop(1, "rgba(2, 3, 6, 0)");
     ctx.fillStyle = shadowGrad;
     ctx.beginPath();
@@ -1099,7 +1370,7 @@
     ctx.fill();
 
     const cyanGlow = ctx.createRadialGradient(0, 0, 1, 0, 0, 15);
-    cyanGlow.addColorStop(0, `rgba(78, 224, 255, ${0.24 * pose.glow})`);
+    cyanGlow.addColorStop(0, `rgba(78, 224, 255, ${0.24 * pose.glow * pose.shadowAlpha})`);
     cyanGlow.addColorStop(1, "rgba(78, 224, 255, 0)");
     ctx.fillStyle = cyanGlow;
     ctx.beginPath();
@@ -1148,13 +1419,16 @@
   }
 
   /**
-   * Draws the character's armored boots and stances on the platform.
+   * Draws the character's armored boots with idle stance or walking/airborne stride.
    * @param {CanvasRenderingContext2D} ctx
+   * @param {object} pose
    */
-  function renderPlayerLegs(ctx) {
+  function renderPlayerLegs(ctx, pose) {
     ctx.save();
 
     // Rear leg.
+    ctx.save();
+    ctx.translate(pose.legRearX, pose.legRearY);
     ctx.fillStyle = "#0c0e17";
     ctx.beginPath();
     ctx.moveTo(-7, -15);
@@ -1164,8 +1438,11 @@
     ctx.lineTo(-9, -5);
     ctx.closePath();
     ctx.fill();
+    ctx.restore();
 
     // Front leg with subtle cyan boot trim.
+    ctx.save();
+    ctx.translate(pose.legFrontX, pose.legFrontY);
     const legGrad = ctx.createLinearGradient(0, -15, 0, 0);
     legGrad.addColorStop(0, "#1c2132");
     legGrad.addColorStop(1, "#0d1019");
@@ -1184,6 +1461,7 @@
     ctx.moveTo(2.5, -5.5);
     ctx.lineTo(7.5, -5.5);
     ctx.stroke();
+    ctx.restore();
 
     ctx.restore();
   }
@@ -1274,16 +1552,17 @@
 
     // Leading explorer forearm & gauntlet with glowing cyan cuff detail.
     const armY = pose.armY;
+    const armX = pose.armSwingX;
     ctx.fillStyle = "#161a28";
     ctx.beginPath();
-    ctx.roundRect(4.5, -26 + armY, 5.2, 10.5, 2.2);
+    ctx.roundRect(4.5 + armX, -26 + armY, 5.2, 10.5, 2.2);
     ctx.fill();
 
     ctx.strokeStyle = `rgba(92, 230, 255, ${0.75 * pose.glow})`;
     ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.moveTo(5, -18.5 + armY);
-    ctx.lineTo(9.2, -18.5 + armY);
+    ctx.moveTo(5 + armX, -18.5 + armY);
+    ctx.lineTo(9.2 + armX, -18.5 + armY);
     ctx.stroke();
 
     ctx.restore();
@@ -1394,10 +1673,16 @@
     renderPlayerGroundShadow(ctx, pose);
 
     ctx.scale(player.facing, 1);
+    renderPlayerLegs(ctx, pose);
+
+    ctx.save();
+    ctx.translate(0, -14);
+    ctx.rotate(pose.bodyTilt);
+    ctx.translate(0, 14);
     renderPlayerPack(ctx, pose);
-    renderPlayerLegs(ctx);
     renderPlayerTorsoAndCloak(ctx, pose);
     renderPlayerHeadAndVisor(ctx, pose);
+    ctx.restore();
 
     ctx.restore();
   }
@@ -1526,6 +1811,39 @@
   }
 
   /**
+   * Draws a clean, unobtrusive on-screen keyboard controls guide.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} width
+   */
+  function renderControlsHint(ctx, width) {
+    const label = "MOVE: A / D or \u2190 / \u2192   |   JUMP: SPACE   |   UP: W / \u2191";
+    const fontSize = Math.max(10, Math.min(width * 0.012, 13));
+    const padX = 16;
+    const pillH = fontSize + 14;
+    const y = 16;
+
+    ctx.save();
+    ctx.font = `600 ${fontSize}px "Segoe UI", "Trebuchet MS", sans-serif`;
+    const textWidth = ctx.measureText(label).width;
+    const pillW = Math.min(width - 24, textWidth + padX * 2);
+    const pillX = (width - pillW) * 0.5;
+
+    ctx.fillStyle = "rgba(9, 11, 18, 0.72)";
+    ctx.strokeStyle = "rgba(78, 224, 255, 0.34)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(pillX, y, pillW, pillH, pillH * 0.5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "rgba(226, 236, 245, 0.88)";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, width * 0.5, y + pillH * 0.5 + 0.5, pillW - padX);
+    ctx.restore();
+  }
+
+  /**
    * Main render pass dispatched by current game state.
    */
   function render() {
@@ -1539,6 +1857,8 @@
     if (engine.state.current === GAME_STATES.TITLE) {
       renderTitleScreen(ctx, engine.width, engine.height);
     }
+
+    renderControlsHint(ctx, engine.width);
   }
 
   // Expose minimal read-only state hook for future phases and debugging.
@@ -1551,6 +1871,9 @@
         ? {
             x: engine.player.x,
             y: engine.player.y,
+            vx: engine.player.vx,
+            vy: engine.player.vy,
+            onGround: engine.player.onGround,
             facing: engine.player.facing,
             animState: engine.player.anim.state
           }
