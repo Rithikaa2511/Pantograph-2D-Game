@@ -350,6 +350,19 @@
     ]
   });
 
+  // Thermal fissure hazard zones over the three quarry lava vents (shadow-reactive).
+  const SHADOW_HAZARD_ZONES = Object.freeze([
+    { id: "west-vent-hazard", label: "WEST FISSURE", x: 316, y: 472, w: 48, h: 188, phase: 0.3 },
+    { id: "center-vent-hazard", label: "CENTER FISSURE", x: 614, y: 478, w: 52, h: 182, phase: 1.8 },
+    { id: "east-vent-hazard", label: "EAST FISSURE", x: 916, y: 472, w: 48, h: 188, phase: 3.2 }
+  ]);
+
+  const SHADOW_MECHANISM_SPECS = Object.freeze({
+    plate: { id: "echo-plate-west", x: 102, y: 486, w: 58, h: 14, holdDuration: 4.5 },
+    gate: { id: "vault-gate", x: 742, y: 464, w: 18, h: 90 },
+    relay: { id: "echo-relay-vault", x: 850, y: 514, w: 34, h: 40 }
+  });
+
   const engine = {
     canvas: null,
     ctx: null,
@@ -367,6 +380,7 @@
     blueprint: null,
     player: null,
     shadow: null,
+    shadowWorld: null,
     input: {
       left: false,
       right: false,
@@ -703,8 +717,8 @@
   }
 
   /**
-   * Returns solid environment colliders for physics resolution.
-   * Structured as a single source so future pantograph structures can plug in cleanly.
+   * Returns solid environment colliders for player physics resolution.
+   * Includes the Phase 11 resonance barrier gate when locked and clear of the player.
    * @returns {Array<{id: string, x: number, y: number, w: number, h: number, type: string}>}
    */
   function getEnvironmentColliders() {
@@ -720,6 +734,23 @@
         type: "platform"
       });
     }
+
+    const gate = engine.shadowWorld && engine.shadowWorld.gate;
+    if (gate && !gate.isOpen) {
+      const player = engine.player;
+      const blockedByPlayer = player && rectsOverlap(getPlayerCollider(player), gate);
+      if (!blockedByPlayer) {
+        colliders.push({
+          id: gate.id,
+          x: gate.x,
+          y: gate.y,
+          w: gate.w,
+          h: gate.h,
+          type: "gate"
+        });
+      }
+    }
+
     return colliders;
   }
 
@@ -2018,6 +2049,224 @@
   }
 
   /**
+   * Returns the shadow's axis-aligned collision box in world coordinates.
+   * Kept separate from getPlayerCollider so shadow interactions remain independent.
+   * @param {object} shadow
+   * @returns {{x: number, y: number, w: number, h: number, halfW: number}}
+   */
+  function getShadowCollider(shadow) {
+    const halfW = PLAYER_SPAWN.colliderWidth * 0.5;
+    return {
+      x: shadow.x - halfW,
+      y: shadow.y - PLAYER_SPAWN.colliderHeight,
+      w: PLAYER_SPAWN.colliderWidth,
+      h: PLAYER_SPAWN.colliderHeight,
+      halfW
+    };
+  }
+
+  /**
+   * Initializes Phase 11 shadow hazard zones and shadow-activated puzzle mechanisms.
+   */
+  function createShadowInteractions() {
+    engine.shadowWorld = {
+      stability: 100,
+      hazardHits: 0,
+      activeHazardId: null,
+      feedbackMessage: "",
+      feedbackTone: "info",
+      feedbackTimer: 0,
+      hazards: SHADOW_HAZARD_ZONES.map((h) => ({
+        id: h.id,
+        label: h.label,
+        x: h.x,
+        y: h.y,
+        w: h.w,
+        h: h.h,
+        phase: h.phase,
+        shadowInside: false,
+        surgePulse: 0
+      })),
+      plate: {
+        id: SHADOW_MECHANISM_SPECS.plate.id,
+        x: SHADOW_MECHANISM_SPECS.plate.x,
+        y: SHADOW_MECHANISM_SPECS.plate.y,
+        w: SHADOW_MECHANISM_SPECS.plate.w,
+        h: SHADOW_MECHANISM_SPECS.plate.h,
+        active: false,
+        shadowInside: false,
+        playerInside: false,
+        charge: 0
+      },
+      gate: {
+        id: SHADOW_MECHANISM_SPECS.gate.id,
+        x: SHADOW_MECHANISM_SPECS.gate.x,
+        y: SHADOW_MECHANISM_SPECS.gate.y,
+        w: SHADOW_MECHANISM_SPECS.gate.w,
+        h: SHADOW_MECHANISM_SPECS.gate.h,
+        isOpen: false,
+        openProgress: 0,
+        holdTimer: 0
+      },
+      relay: {
+        id: SHADOW_MECHANISM_SPECS.relay.id,
+        x: SHADOW_MECHANISM_SPECS.relay.x,
+        y: SHADOW_MECHANISM_SPECS.relay.y,
+        w: SHADOW_MECHANISM_SPECS.relay.w,
+        h: SHADOW_MECHANISM_SPECS.relay.h,
+        activated: false,
+        shadowInside: false,
+        pulse: 0
+      }
+    };
+  }
+
+  /**
+   * Updates the shadow interaction HUD status banner message and tone.
+   * @param {string} message
+   * @param {"info"|"success"|"hazard"} tone
+   * @param {number} duration
+   */
+  function setShadowFeedback(message, tone, duration) {
+    if (!engine.shadowWorld) {
+      return;
+    }
+    engine.shadowWorld.feedbackMessage = message;
+    engine.shadowWorld.feedbackTone = tone;
+    engine.shadowWorld.feedbackTimer = duration;
+  }
+
+  /**
+   * Evaluates shadow collisions against volcanic hazard zones and puzzle mechanisms.
+   * @param {number} dt
+   */
+  function updateShadowInteractions(dt) {
+    const sw = engine.shadowWorld;
+    const shadow = engine.shadow;
+    if (!sw || !shadow) {
+      return;
+    }
+
+    if (engine.state.current === GAME_STATES.BOOT || engine.state.current === GAME_STATES.PAUSED) {
+      return;
+    }
+
+    if (sw.feedbackTimer > 0) {
+      sw.feedbackTimer = Math.max(0, sw.feedbackTimer - dt);
+    }
+
+    // Track whether the player is inspecting the echo plate for clear HUD guidance.
+    const player = engine.player;
+    sw.plate.playerInside = Boolean(
+      player && rectsOverlap(getPlayerCollider(player), sw.plate)
+    );
+
+    sw.activeHazardId = null;
+    let inAnyHazard = false;
+
+    if (shadow.active) {
+      const shadowBox = getShadowCollider(shadow);
+
+      // 1. Evaluate thermal fissure hazard zones.
+      for (let i = 0; i < sw.hazards.length; i++) {
+        const hazard = sw.hazards[i];
+        const overlaps = rectsOverlap(shadowBox, hazard);
+
+        if (overlaps) {
+          inAnyHazard = true;
+          sw.activeHazardId = hazard.id;
+          hazard.surgePulse = Math.max(hazard.surgePulse, 0.72);
+
+          if (!hazard.shadowInside) {
+            hazard.shadowInside = true;
+            hazard.surgePulse = 1;
+            sw.hazardHits += 1;
+            sw.stability = Math.max(0, sw.stability - 25);
+
+            if (sw.gate.holdTimer > 0.45) {
+              sw.gate.holdTimer = 0.45;
+              setShadowFeedback(
+                `HAZARD: ${hazard.label} DISRUPTED GATE ECHO!`,
+                "hazard",
+                2.2
+              );
+            } else {
+              setShadowFeedback(
+                `SHADOW IN HAZARD ZONE: ${hazard.label}`,
+                "hazard",
+                1.8
+              );
+            }
+          }
+        } else {
+          hazard.shadowInside = false;
+        }
+      }
+
+      // 2. Evaluate shadow-keyed echo pressure plate -> opens vault resonance gate.
+      const onPlate = rectsOverlap(shadowBox, sw.plate);
+      if (onPlate) {
+        if (!sw.plate.shadowInside) {
+          sw.plate.shadowInside = true;
+          setShadowFeedback(
+            "SHADOW ACTIVATED ECHO PLATE — VAULT GATE OPEN!",
+            "success",
+            2.4
+          );
+        }
+        sw.plate.active = true;
+        sw.plate.charge = moveToward(sw.plate.charge, 1, dt * 6);
+        sw.gate.holdTimer = SHADOW_MECHANISM_SPECS.plate.holdDuration;
+      } else {
+        sw.plate.shadowInside = false;
+        sw.plate.active = false;
+        sw.plate.charge = moveToward(sw.plate.charge, 0, dt * 2.5);
+      }
+
+      // 3. Evaluate vault resonance relay crystal.
+      const onRelay = rectsOverlap(shadowBox, sw.relay);
+      if (onRelay) {
+        sw.relay.shadowInside = true;
+        if (!sw.relay.activated) {
+          sw.relay.activated = true;
+          sw.relay.pulse = 1;
+          setShadowFeedback(
+            "SHADOW CHARGED VAULT RELAY — CONDUIT UNLOCKED!",
+            "success",
+            2.8
+          );
+        }
+      } else {
+        sw.relay.shadowInside = false;
+      }
+    }
+
+    // Decay hazard visual pulses and recover echo stability when out of hazards.
+    for (let i = 0; i < sw.hazards.length; i++) {
+      if (!sw.hazards[i].shadowInside) {
+        sw.hazards[i].surgePulse = Math.max(0, sw.hazards[i].surgePulse - dt * 1.8);
+      }
+    }
+    if (!inAnyHazard) {
+      sw.stability = Math.min(100, sw.stability + dt * 10);
+    }
+
+    if (sw.relay.pulse > 0) {
+      sw.relay.pulse = Math.max(0, sw.relay.pulse - dt * 0.9);
+    }
+
+    // Update vault gate open/close state smoothly.
+    if (sw.gate.holdTimer > 0) {
+      sw.gate.holdTimer = Math.max(0, sw.gate.holdTimer - dt);
+      sw.gate.isOpen = true;
+      sw.gate.openProgress = moveToward(sw.gate.openProgress, 1, dt * 4.6);
+    } else {
+      sw.gate.isOpen = false;
+      sw.gate.openProgress = moveToward(sw.gate.openProgress, 0, dt * 3.4);
+    }
+  }
+
+  /**
    * Initializes canvas, listeners, initial state, and starts the loop.
    */
   function init() {
@@ -2037,6 +2286,7 @@
     createBlueprint();
     createPlayer();
     createShadowReplay();
+    createShadowInteractions();
     setupInputListeners();
     window.addEventListener("resize", resizeCanvas);
 
@@ -2112,6 +2362,7 @@
     updatePantographs(dt);
     updatePlayer(dt);
     updateShadowReplay(dt);
+    updateShadowInteractions(dt);
     updateBlueprint(dt);
   }
 
@@ -3259,6 +3510,18 @@
     renderPlayer(ctx, shadow, CHARACTER_THEMES.SHADOW);
     ctx.globalAlpha = 1;
 
+    // Hazard disruption warning ring when the shadow overlaps a volcanic hazard zone.
+    if (engine.shadowWorld && engine.shadowWorld.activeHazardId) {
+      const warnPulse = 0.65 + 0.35 * Math.sin(engine.totalTime * 12);
+      ctx.strokeStyle = `rgba(255, 134, 52, ${0.9 * warnPulse})`;
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.arc(auraX, auraY, 27 + warnPulse * 3, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
     // Show a clear priming countdown ring at spawn during the initial 3.0-second delay.
     if (!shadow.active) {
       const progress = Math.max(0, Math.min(1, 1 - shadow.remainingDelay / shadow.delaySeconds));
@@ -3939,6 +4202,233 @@
   }
 
   /**
+   * Renders designated thermal fissure hazard zones above the quarry lava vents.
+   * @param {CanvasRenderingContext2D} ctx
+   */
+  function renderShadowHazardZones(ctx) {
+    const sw = engine.shadowWorld;
+    if (!sw) {
+      return;
+    }
+
+    const t = engine.totalTime;
+    ctx.save();
+
+    for (let i = 0; i < sw.hazards.length; i++) {
+      const h = sw.hazards[i];
+      const surge = h.surgePulse;
+      const shimmer = 0.72 + 0.28 * Math.sin(t * 3.1 + h.phase);
+
+      // Subtle rising thermal plume column.
+      const colGrad = ctx.createLinearGradient(0, h.y + h.h, 0, h.y);
+      colGrad.addColorStop(0, `rgba(255, 112, 34, ${(0.24 + surge * 0.36) * shimmer})`);
+      colGrad.addColorStop(0.55, `rgba(218, 72, 112, ${(0.1 + surge * 0.28) * shimmer})`);
+      colGrad.addColorStop(1, "rgba(148, 66, 224, 0)");
+      ctx.fillStyle = colGrad;
+      ctx.fillRect(h.x, h.y, h.w, h.h);
+
+      // Crisp side boundary filaments so hazard width is readable.
+      ctx.strokeStyle = surge > 0.1
+        ? `rgba(255, 148, 66, ${0.42 + surge * 0.45})`
+        : "rgba(255, 126, 48, 0.22)";
+      ctx.lineWidth = surge > 0.1 ? 1.5 : 1;
+      ctx.setLineDash([5, 6]);
+      ctx.beginPath();
+      ctx.moveTo(h.x, h.y + 8);
+      ctx.lineTo(h.x, h.y + h.h);
+      ctx.moveTo(h.x + h.w, h.y + 8);
+      ctx.lineTo(h.x + h.w, h.y + h.h);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Rising heat chevron waves inside the vent column.
+      ctx.strokeStyle = surge > 0.1
+        ? `rgba(255, 226, 152, ${0.55 + surge * 0.35})`
+        : `rgba(255, 160, 76, ${0.26 * shimmer})`;
+      ctx.lineWidth = 1.4;
+      const cx = h.x + h.w * 0.5;
+      for (let k = 0; k < 3; k++) {
+        const travel = ((t * 0.55 + k * 0.33 + h.phase * 0.15) % 1);
+        const cy = h.y + h.h - travel * (h.h - 24);
+        ctx.beginPath();
+        ctx.moveTo(cx - 10, cy + 5);
+        ctx.lineTo(cx, cy);
+        ctx.lineTo(cx + 10, cy + 5);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Renders shadow-activated puzzle mechanisms: echo pressure plate, resonance gate, and vault relay.
+   * @param {CanvasRenderingContext2D} ctx
+   */
+  function renderShadowMechanisms(ctx) {
+    const sw = engine.shadowWorld;
+    if (!sw) {
+      return;
+    }
+
+    const plate = sw.plate;
+    const gate = sw.gate;
+    const relay = sw.relay;
+    const pulse = 0.78 + 0.22 * Math.sin(engine.totalTime * 4.2);
+
+    ctx.save();
+
+    // 1. Echo Pressure Plate on west-shelf.
+    const plateCenterX = plate.x + plate.w * 0.5;
+    const plateBaseY = plate.y + plate.h;
+    ctx.fillStyle = "#11101d";
+    ctx.strokeStyle = plate.active
+      ? "#d59eff"
+      : plate.playerInside
+        ? "rgba(182, 134, 255, 0.85)"
+        : "rgba(138, 96, 224, 0.55)";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.roundRect(plate.x, plateBaseY - 7, plate.w, 8, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    // Top pressure cap (depresses slightly when active).
+    const pressOffset = plate.active ? 2.5 : 0;
+    ctx.fillStyle = plate.active
+      ? `rgba(182, 114, 255, ${0.88 * pulse})`
+      : "rgba(122, 82, 206, 0.45)";
+    ctx.fillRect(plate.x + 6, plateBaseY - 10 + pressOffset, plate.w - 12, 3.5);
+
+    // Label / guidance above echo plate.
+    ctx.fillStyle = plate.active
+      ? "#eedbff"
+      : plate.playerInside
+        ? "#d9b8ff"
+        : "rgba(196, 166, 248, 0.78)";
+    ctx.font = '700 8.5px "Consolas", "Courier New", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(
+      plate.active ? "ECHO ACTIVE" : plate.playerInside ? "WAIT 3s ECHO" : "ECHO PAD",
+      plateCenterX,
+      plateBaseY - 13
+    );
+
+    // 2. Energy tether from Echo Plate to Vault Gate while open.
+    if (gate.openProgress > 0.05) {
+      const gateMidY = gate.y + gate.h * 0.5;
+      const beamGrad = ctx.createLinearGradient(plateCenterX, plateBaseY - 8, gate.x, gateMidY);
+      beamGrad.addColorStop(0, `rgba(184, 118, 255, ${0.55 * gate.openProgress})`);
+      beamGrad.addColorStop(0.5, `rgba(92, 218, 255, ${0.42 * gate.openProgress})`);
+      beamGrad.addColorStop(1, `rgba(184, 118, 255, ${0.65 * gate.openProgress})`);
+      ctx.strokeStyle = beamGrad;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath();
+      ctx.moveTo(plateCenterX, plateBaseY - 8);
+      ctx.quadraticCurveTo(
+        (plateCenterX + gate.x) * 0.5,
+        Math.max(plateBaseY, gateMidY) + 34,
+        gate.x,
+        gateMidY
+      );
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // 3. Vault Resonance Barrier Gate on center-low-right.
+    const closedRatio = 1 - gate.openProgress;
+    const gateMidX = gate.x + gate.w * 0.5;
+
+    // Top & bottom emitter pylons.
+    ctx.fillStyle = PALETTE.mechSteelMid;
+    ctx.strokeStyle = gate.isOpen ? "rgba(102, 234, 255, 0.75)" : "rgba(176, 114, 255, 0.75)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(gate.x - 2, gate.y, gate.w + 4, 8, 2);
+    ctx.roundRect(gate.x - 2, gate.y + gate.h - 8, gate.w + 4, 8, 2);
+    ctx.fill();
+    ctx.stroke();
+
+    if (closedRatio > 0.03) {
+      const fieldTop = gate.y + 8;
+      const fieldH = (gate.h - 16) * closedRatio;
+
+      const fieldGrad = ctx.createLinearGradient(gate.x, fieldTop, gate.x + gate.w, fieldTop);
+      fieldGrad.addColorStop(0, `rgba(138, 72, 240, ${0.22 * closedRatio})`);
+      fieldGrad.addColorStop(0.5, `rgba(196, 134, 255, ${0.68 * closedRatio * pulse})`);
+      fieldGrad.addColorStop(1, `rgba(92, 218, 255, ${0.25 * closedRatio})`);
+      ctx.fillStyle = fieldGrad;
+      ctx.fillRect(gate.x + 2, fieldTop, gate.w - 4, fieldH);
+
+      ctx.strokeStyle = `rgba(218, 178, 255, ${0.85 * closedRatio * pulse})`;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(gateMidX, fieldTop);
+      ctx.lineTo(gateMidX, fieldTop + fieldH);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = gate.isOpen ? "#9ef4ff" : "#dfbaff";
+    ctx.font = '700 8px "Consolas", "Courier New", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(
+      gate.isOpen ? `OPEN ${gate.holdTimer.toFixed(1)}s` : "ECHO GATE",
+      gateMidX,
+      gate.y - 4
+    );
+
+    // 4. Vault Echo Relay Crystal behind the gate on center-low-right.
+    const rx = relay.x + relay.w * 0.5;
+    const ry = relay.y + relay.h;
+    ctx.fillStyle = PALETTE.mechSteelMid;
+    ctx.strokeStyle = relay.activated ? "rgba(102, 238, 255, 0.8)" : "rgba(164, 108, 242, 0.55)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(rx - 14, ry);
+    ctx.lineTo(rx - 9, ry - 12);
+    ctx.lineTo(rx + 9, ry - 12);
+    ctx.lineTo(rx + 14, ry);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    const floatY = ry - 25 + Math.sin(engine.totalTime * 2.8) * 2.5;
+    if (relay.activated) {
+      const relayGlow = ctx.createRadialGradient(rx, floatY, 2, rx, floatY, 24);
+      relayGlow.addColorStop(0, `rgba(116, 240, 255, ${0.58 * pulse})`);
+      relayGlow.addColorStop(0.6, `rgba(176, 114, 255, ${0.28 * pulse})`);
+      relayGlow.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = relayGlow;
+      ctx.beginPath();
+      ctx.arc(rx, floatY, 24, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = relay.activated ? "#c8f9ff" : "rgba(142, 96, 224, 0.55)";
+    ctx.strokeStyle = relay.activated ? "#42d8ff" : "rgba(188, 138, 255, 0.85)";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(rx, floatY - 11);
+    ctx.lineTo(rx + 8, floatY);
+    ctx.lineTo(rx, floatY + 11);
+    ctx.lineTo(rx - 8, floatY);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = relay.activated ? "#c8fbff" : "rgba(196, 166, 248, 0.78)";
+    ctx.font = '700 8px "Consolas", "Courier New", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(relay.activated ? "RELAY LOCKED" : "ECHO RELAY", rx, floatY - 14);
+
+    ctx.restore();
+  }
+
+  /**
    * Renders the full volcanic glass quarry environment across background and world layers.
    * @param {CanvasRenderingContext2D} ctx
    * @param {number} width
@@ -3961,7 +4451,9 @@
     renderQuarryBackdropWalls(ctx);
     renderWorldBlueprintSlate(ctx);
     renderLavaFissures(ctx);
+    renderShadowHazardZones(ctx);
     renderObsidianPlatforms(ctx);
+    renderShadowMechanisms(ctx);
     renderPantographs(ctx);
     renderShadowTrail(ctx);
     renderShadowCharacter(ctx, engine.shadow);
@@ -4552,28 +5044,33 @@
   }
 
   /**
-   * Draws a compact top-right HUD indicator showing the 3.0-second shadow replay timer/status.
+   * Draws a compact top-right HUD indicator showing the 3.0-second shadow replay timer,
+   * stability, hazard warning, and mechanism states.
    * @param {CanvasRenderingContext2D} ctx
    * @param {number} width
    */
   function renderShadowStatusUI(ctx, width) {
     const shadow = engine.shadow;
+    const sw = engine.shadowWorld;
     if (!shadow) {
       return;
     }
 
-    const pillW = Math.round(Math.max(152, Math.min(width * 0.16, 186)));
-    const pillH = 34;
+    const pillW = Math.round(Math.max(166, Math.min(width * 0.17, 198)));
+    const pillH = sw ? 54 : 34;
     const x = width - pillW - 16;
     const estControlsRight = (width + Math.min(width - 24, 620)) * 0.5;
     const y = x - 14 > estControlsRight ? 16 : 52;
     const pulse = 0.72 + 0.28 * Math.sin(engine.totalTime * 4.5);
+    const inHazard = Boolean(sw && sw.activeHazardId);
 
     ctx.save();
-    ctx.fillStyle = "rgba(14, 9, 26, 0.8)";
-    ctx.strokeStyle = shadow.active
-      ? `rgba(176, 114, 255, ${0.72 * pulse})`
-      : "rgba(138, 102, 224, 0.48)";
+    ctx.fillStyle = "rgba(14, 9, 26, 0.82)";
+    ctx.strokeStyle = inHazard
+      ? `rgba(255, 134, 56, ${0.88 * pulse})`
+      : shadow.active
+        ? `rgba(176, 114, 255, ${0.72 * pulse})`
+        : "rgba(138, 102, 224, 0.48)";
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.roundRect(x, y, pillW, pillH, 8);
@@ -4581,7 +5078,11 @@
     ctx.stroke();
 
     // Status indicator dot.
-    ctx.fillStyle = shadow.active ? `rgba(196, 134, 255, ${pulse})` : "rgba(128, 224, 255, 0.75)";
+    ctx.fillStyle = inHazard
+      ? `rgba(255, 146, 62, ${pulse})`
+      : shadow.active
+        ? `rgba(196, 134, 255, ${pulse})`
+        : "rgba(128, 224, 255, 0.75)";
     ctx.beginPath();
     ctx.arc(x + 12, y + 11, 3.2, 0, Math.PI * 2);
     ctx.fill();
@@ -4592,29 +5093,97 @@
     ctx.textBaseline = "middle";
     ctx.fillText("SHADOW ECHO", x + 20, y + 11.5);
 
-    ctx.fillStyle = shadow.active ? "#b8f4ff" : "#d4b4ff";
+    ctx.fillStyle = inHazard ? "#ffb478" : shadow.active ? "#b8f4ff" : "#d4b4ff";
     ctx.font = '600 9.5px "Consolas", "Courier New", monospace';
     ctx.textAlign = "right";
     ctx.fillText(
-      shadow.active ? "-3.00s" : `IN ${shadow.remainingDelay.toFixed(1)}s`,
+      inHazard ? "HAZARD!" : shadow.active ? "-3.00s" : `IN ${shadow.remainingDelay.toFixed(1)}s`,
       x + pillW - 10,
       y + 11.5
     );
 
-    // Slim delay progress bar along the bottom of the pill.
+    // Slim delay / stability progress bar.
     const barX = x + 10;
-    const barY = y + pillH - 9;
+    const barY = y + 23;
     const barW = pillW - 20;
     const barH = 3.5;
-    const ratio = shadow.active
-      ? 1
-      : Math.max(0, Math.min(1, 1 - shadow.remainingDelay / shadow.delaySeconds));
+    const ratio = !shadow.active
+      ? Math.max(0, Math.min(1, 1 - shadow.remainingDelay / shadow.delaySeconds))
+      : sw
+        ? sw.stability / 100
+        : 1;
 
     ctx.fillStyle = "rgba(32, 18, 56, 0.9)";
     ctx.fillRect(barX, barY, barW, barH);
-    ctx.fillStyle = shadow.active ? "#b97aff" : "#6ee4ff";
+    ctx.fillStyle = inHazard ? "#ff8c38" : shadow.active ? "#b97aff" : "#6ee4ff";
     ctx.fillRect(barX, barY, barW * ratio, barH);
 
+    // Mechanism summary line inside HUD pill.
+    if (sw) {
+      ctx.font = '600 8.5px "Consolas", "Courier New", monospace';
+      ctx.textAlign = "left";
+      ctx.fillStyle = sw.gate.isOpen ? "#9ef4ff" : "rgba(196, 172, 236, 0.85)";
+      ctx.fillText(
+        `GATE: ${sw.gate.isOpen ? "OPEN" : "LOCKED"}`,
+        x + 10,
+        y + 40
+      );
+
+      ctx.textAlign = "right";
+      ctx.fillStyle = sw.relay.activated ? "#b6fbff" : "rgba(196, 172, 236, 0.85)";
+      ctx.fillText(
+        `RELAY: ${sw.relay.activated ? "ON" : "IDLE"}`,
+        x + pillW - 10,
+        y + 40
+      );
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws a concise non-intrusive toast banner when the shadow interacts with hazards or mechanisms.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} width
+   */
+  function renderShadowFeedbackBanner(ctx, width) {
+    const sw = engine.shadowWorld;
+    if (!sw || sw.feedbackTimer <= 0 || !sw.feedbackMessage) {
+      return;
+    }
+
+    const alpha = Math.min(1, sw.feedbackTimer * 1.4);
+    const isHazard = sw.feedbackTone === "hazard";
+    const isSuccess = sw.feedbackTone === "success";
+    const y = 54;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = '700 11px "Segoe UI", "Trebuchet MS", sans-serif';
+    const textW = ctx.measureText(sw.feedbackMessage).width;
+    const pillW = Math.min(width - 40, textW + 28);
+    const pillX = (width - pillW) * 0.5;
+
+    ctx.fillStyle = isHazard
+      ? "rgba(42, 14, 12, 0.88)"
+      : isSuccess
+        ? "rgba(12, 24, 42, 0.88)"
+        : "rgba(16, 12, 28, 0.84)";
+    ctx.strokeStyle = isHazard
+      ? "rgba(255, 134, 56, 0.85)"
+      : isSuccess
+        ? "rgba(92, 232, 255, 0.85)"
+        : "rgba(176, 114, 255, 0.75)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(pillX, y, pillW, 24, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = isHazard ? "#ffd2a6" : isSuccess ? "#d8fbff" : "#ebdfff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(sw.feedbackMessage, width * 0.5, y + 12.5, pillW - 18);
     ctx.restore();
   }
 
@@ -4635,6 +5204,7 @@
 
     renderMiniatureBlueprintUI(ctx, engine.width, engine.height);
     renderShadowStatusUI(ctx, engine.width);
+    renderShadowFeedbackBanner(ctx, engine.width);
     renderBlueprintScalingRays(ctx, engine.width, engine.height);
     renderControlsHint(ctx, engine.width);
   }
@@ -4689,6 +5259,19 @@
             onGround: engine.shadow.onGround,
             animState: engine.shadow.anim.state,
             historyLength: engine.shadow.history.length - engine.shadow.headIndex
+          }
+        : null,
+    getShadowInteractions: () =>
+      engine.shadowWorld
+        ? {
+            stability: engine.shadowWorld.stability,
+            hazardHits: engine.shadowWorld.hazardHits,
+            activeHazardId: engine.shadowWorld.activeHazardId,
+            feedbackMessage: engine.shadowWorld.feedbackMessage,
+            plateActive: engine.shadowWorld.plate.active,
+            gateOpen: engine.shadowWorld.gate.isOpen,
+            gateHoldTimer: engine.shadowWorld.gate.holdTimer,
+            relayActivated: engine.shadowWorld.relay.activated
           }
         : null
   });
