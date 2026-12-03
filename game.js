@@ -309,7 +309,12 @@
       down: false,
       jump: false,
       jumpBuffered: false,
-      interactBuffered: false
+      interactBuffered: false,
+      projectBlueprintBuffered: false,
+      cycleNodeStep: 0,
+      directNodeIndex: -1,
+      traceSelectBuffered: false,
+      traceResetBuffered: false
     },
     state: {
       current: GAME_STATES.BOOT,
@@ -454,10 +459,16 @@
     engine.input.jump = false;
     engine.input.jumpBuffered = false;
     engine.input.interactBuffered = false;
+    engine.input.projectBlueprintBuffered = false;
+    engine.input.cycleNodeStep = 0;
+    engine.input.directNodeIndex = -1;
+    engine.input.traceSelectBuffered = false;
+    engine.input.traceResetBuffered = false;
   }
 
   /**
-   * Maps keyboard events to movement flags without interfering with browser/system shortcuts.
+   * Maps keyboard events to movement and blueprint tracing flags without interfering
+   * with browser/system shortcuts.
    * @param {KeyboardEvent} event
    * @param {boolean} isDown
    */
@@ -510,6 +521,39 @@
       if (isDown && !event.repeat) {
         engine.input.interactBuffered = true;
       }
+      return;
+    }
+
+    if (code === "KeyT" || key === "t") {
+      if (isDown && !event.repeat) {
+        engine.input.projectBlueprintBuffered = true;
+      }
+      return;
+    }
+
+    if (code === "KeyQ" || key === "q") {
+      if (isDown && !event.repeat) {
+        engine.input.cycleNodeStep += event.shiftKey ? -1 : 1;
+      }
+      return;
+    }
+
+    if (code === "KeyF" || key === "f") {
+      if (isDown && !event.repeat) {
+        engine.input.traceSelectBuffered = true;
+      }
+      return;
+    }
+
+    if (code === "KeyR" || key === "r") {
+      if (isDown && !event.repeat) {
+        engine.input.traceResetBuffered = true;
+      }
+      return;
+    }
+
+    if (isDown && !event.repeat && key >= "1" && key <= "6") {
+      engine.input.directNodeIndex = Number(key) - 1;
       return;
     }
 
@@ -1367,10 +1411,27 @@
     }));
   }
 
+  // Target world-space wall drafting slate (exact 120:80 proportion, 1:2.5 scale projection).
+  const WORLD_BLUEPRINT_RECT = Object.freeze({
+    x: 512,
+    y: 248,
+    w: 256,
+    h: 170
+  });
+
   /**
-   * Initializes the miniature blueprint data model so Phase 9 scaling/tracing can reuse it.
+   * Returns the world-space target rectangle for the scaled quarry blueprint projection.
+   * @returns {{x: number, y: number, w: number, h: number}}
+   */
+  function getWorldBlueprintRect() {
+    return WORLD_BLUEPRINT_RECT;
+  }
+
+  /**
+   * Initializes the miniature blueprint data model and Phase 9 tracing/scaling state.
    */
   function createBlueprint() {
+    const segCount = BLUEPRINT_SCHEMATIC.primarySegments.length;
     engine.blueprint = {
       id: BLUEPRINT_SCHEMATIC.id,
       title: BLUEPRINT_SCHEMATIC.title,
@@ -1384,8 +1445,292 @@
         kind: node.kind
       })),
       primarySegments: BLUEPRINT_SCHEMATIC.primarySegments.map((seg) => [seg[0], seg[1]]),
-      constructionSegments: BLUEPRINT_SCHEMATIC.constructionSegments.map((seg) => [seg[0], seg[1]])
+      constructionSegments: BLUEPRINT_SCHEMATIC.constructionSegments.map((seg) => [seg[0], seg[1]]),
+      isProjected: false,
+      scaleProgress: 0,
+      rayFlash: 0,
+      cursorNodeIndex: 0,
+      selectedNodeIndex: null,
+      completedSegments: new Array(segCount).fill(false),
+      segmentAnim: new Array(segCount).fill(0),
+      completedCount: 0,
+      isComplete: false,
+      completionPulse: 0,
+      errorFeedback: null,
+      statusMessage: "",
+      statusTimer: 0
     };
+  }
+
+  /**
+   * Checks whether two blueprint node indices form a required primary connection (undirected).
+   * @param {object} bp
+   * @param {number} indexA
+   * @param {number} indexB
+   * @returns {number} Matching segment index or -1 if invalid.
+   */
+  function findBlueprintSegmentIndex(bp, indexA, indexB) {
+    if (!bp || indexA === indexB) {
+      return -1;
+    }
+
+    for (let i = 0; i < bp.primarySegments.length; i++) {
+      const [u, v] = bp.primarySegments[i];
+      if ((u === indexA && v === indexB) || (u === indexB && v === indexA)) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  /**
+   * Checks whether a given node still has at least one untraced primary segment.
+   * @param {object} bp
+   * @param {number} nodeIndex
+   * @returns {boolean}
+   */
+  function hasRemainingSegmentForNode(bp, nodeIndex) {
+    for (let i = 0; i < bp.primarySegments.length; i++) {
+      if (bp.completedSegments[i]) {
+        continue;
+      }
+      const [u, v] = bp.primarySegments[i];
+      if (u === nodeIndex || v === nodeIndex) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Returns current blueprint tracing progress summary.
+   * @param {object} bp
+   * @returns {{completed: number, total: number, ratio: number, isComplete: boolean}}
+   */
+  function getBlueprintProgress(bp) {
+    if (!bp) {
+      return { completed: 0, total: 0, ratio: 0, isComplete: false };
+    }
+    const total = bp.primarySegments.length;
+    const completed = bp.completedCount;
+    return {
+      completed,
+      total,
+      ratio: total > 0 ? completed / total : 0,
+      isComplete: bp.isComplete
+    };
+  }
+
+  /**
+   * Activates or pulses the miniature-to-wall scaling projection transfer.
+   * @param {object} bp
+   */
+  function activateBlueprintProjection(bp) {
+    if (!bp) {
+      return;
+    }
+    if (engine.state.current === GAME_STATES.TITLE) {
+      setState(GAME_STATES.PLAYING);
+    }
+    bp.isProjected = true;
+    bp.rayFlash = 1;
+    bp.statusMessage = `PROJECTED AT 1:${bp.scaleFactor} SCALE`;
+    bp.statusTimer = 1.6;
+  }
+
+  /**
+   * Resets traced segments while keeping the blueprint projection ready.
+   * @param {object} bp
+   */
+  function resetBlueprintTrace(bp) {
+    if (!bp) {
+      return;
+    }
+    for (let i = 0; i < bp.completedSegments.length; i++) {
+      bp.completedSegments[i] = false;
+      bp.segmentAnim[i] = 0;
+    }
+    bp.completedCount = 0;
+    bp.isComplete = false;
+    bp.completionPulse = 0;
+    bp.selectedNodeIndex = null;
+    bp.errorFeedback = null;
+    bp.rayFlash = 0.7;
+    bp.statusMessage = "TRACE RESET";
+    bp.statusTimer = 1.4;
+  }
+
+  /**
+   * Handles selecting a reference point or validating a connection between two points.
+   * @param {object} bp
+   * @param {number} nodeIndex
+   * @returns {{accepted: boolean, reason: string}}
+   */
+  function selectOrConnectBlueprintNode(bp, nodeIndex) {
+    if (!bp || nodeIndex < 0 || nodeIndex >= bp.nodes.length) {
+      return { accepted: false, reason: "invalid-node" };
+    }
+
+    if (!bp.isProjected) {
+      activateBlueprintProjection(bp);
+    }
+
+    if (bp.isComplete) {
+      bp.statusMessage = "BLUEPRINT COMPLETE — PRESS R TO RESET";
+      bp.statusTimer = 1.6;
+      return { accepted: false, reason: "already-complete" };
+    }
+
+    if (bp.selectedNodeIndex === null) {
+      bp.selectedNodeIndex = nodeIndex;
+      bp.statusMessage = `SELECTED NODE ${bp.nodes[nodeIndex].id}`;
+      bp.statusTimer = 1.4;
+      return { accepted: true, reason: "selected" };
+    }
+
+    if (bp.selectedNodeIndex === nodeIndex) {
+      bp.selectedNodeIndex = null;
+      bp.statusMessage = "SELECTION CLEARED";
+      bp.statusTimer = 1.1;
+      return { accepted: true, reason: "deselected" };
+    }
+
+    const fromIndex = bp.selectedNodeIndex;
+    const toIndex = nodeIndex;
+    const fromNode = bp.nodes[fromIndex];
+    const toNode = bp.nodes[toIndex];
+    const segIndex = findBlueprintSegmentIndex(bp, fromIndex, toIndex);
+
+    if (segIndex === -1) {
+      bp.errorFeedback = {
+        from: fromIndex,
+        to: toIndex,
+        timer: 0.75,
+        duration: 0.75
+      };
+      bp.selectedNodeIndex = null;
+      bp.statusMessage = `INVALID LINK: ${fromNode.id} \u2014 ${toNode.id}`;
+      bp.statusTimer = 1.6;
+      return { accepted: false, reason: "invalid-connection" };
+    }
+
+    if (bp.completedSegments[segIndex]) {
+      bp.errorFeedback = {
+        from: fromIndex,
+        to: toIndex,
+        timer: 0.65,
+        duration: 0.65
+      };
+      bp.selectedNodeIndex = null;
+      bp.statusMessage = `ALREADY TRACED: ${fromNode.id} \u2014 ${toNode.id}`;
+      bp.statusTimer = 1.4;
+      return { accepted: false, reason: "duplicate-connection" };
+    }
+
+    bp.completedSegments[segIndex] = true;
+    bp.segmentAnim[segIndex] = 0.01;
+    bp.completedCount += 1;
+    bp.errorFeedback = null;
+
+    if (bp.completedCount >= bp.primarySegments.length) {
+      bp.isComplete = true;
+      bp.completionPulse = 1;
+      bp.selectedNodeIndex = null;
+      bp.statusMessage = `BLUEPRINT TRACED (1:${bp.scaleFactor} COMPLETE)`;
+      bp.statusTimer = 3.0;
+      return { accepted: true, reason: "completed" };
+    }
+
+    bp.selectedNodeIndex = hasRemainingSegmentForNode(bp, toIndex) ? toIndex : null;
+    bp.statusMessage = `LINKED ${fromNode.id} \u2014 ${toNode.id} (${bp.completedCount}/${bp.primarySegments.length})`;
+    bp.statusTimer = 1.6;
+    return { accepted: true, reason: "connected" };
+  }
+
+  /**
+   * Cycles the highlighted blueprint cursor node by step (+1 or -1).
+   * @param {object} bp
+   * @param {number} step
+   */
+  function cycleBlueprintCursor(bp, step) {
+    if (!bp || bp.nodes.length === 0) {
+      return;
+    }
+    if (!bp.isProjected) {
+      activateBlueprintProjection(bp);
+    }
+    const count = bp.nodes.length;
+    bp.cursorNodeIndex = (((bp.cursorNodeIndex + step) % count) + count) % count;
+  }
+
+  /**
+   * Processes blueprint scaling/tracing inputs and updates smooth animation timers.
+   * @param {number} dt
+   */
+  function updateBlueprint(dt) {
+    const bp = engine.blueprint;
+    if (!bp) {
+      return;
+    }
+
+    if (engine.state.current !== GAME_STATES.BOOT && engine.state.current !== GAME_STATES.PAUSED) {
+      if (engine.input.projectBlueprintBuffered) {
+        engine.input.projectBlueprintBuffered = false;
+        activateBlueprintProjection(bp);
+      }
+
+      if (engine.input.cycleNodeStep !== 0) {
+        const step = engine.input.cycleNodeStep;
+        engine.input.cycleNodeStep = 0;
+        cycleBlueprintCursor(bp, step);
+      }
+
+      if (engine.input.directNodeIndex >= 0) {
+        const idx = engine.input.directNodeIndex;
+        engine.input.directNodeIndex = -1;
+        if (idx < bp.nodes.length) {
+          if (!bp.isProjected) {
+            activateBlueprintProjection(bp);
+          }
+          bp.cursorNodeIndex = idx;
+        }
+      }
+
+      if (engine.input.traceSelectBuffered) {
+        engine.input.traceSelectBuffered = false;
+        selectOrConnectBlueprintNode(bp, bp.cursorNodeIndex);
+      }
+
+      if (engine.input.traceResetBuffered) {
+        engine.input.traceResetBuffered = false;
+        resetBlueprintTrace(bp);
+      }
+    }
+
+    if (bp.isProjected) {
+      bp.scaleProgress = moveToward(bp.scaleProgress, 1, dt * 1.9);
+    }
+    if (bp.rayFlash > 0) {
+      bp.rayFlash = Math.max(0, bp.rayFlash - dt * 1.15);
+    }
+    if (bp.completionPulse > 0) {
+      bp.completionPulse = Math.max(0, bp.completionPulse - dt * 0.75);
+    }
+    if (bp.statusTimer > 0) {
+      bp.statusTimer = Math.max(0, bp.statusTimer - dt);
+    }
+    if (bp.errorFeedback) {
+      bp.errorFeedback.timer -= dt;
+      if (bp.errorFeedback.timer <= 0) {
+        bp.errorFeedback = null;
+      }
+    }
+
+    for (let i = 0; i < bp.segmentAnim.length; i++) {
+      if (bp.completedSegments[i] && bp.segmentAnim[i] < 1) {
+        bp.segmentAnim[i] = Math.min(1, bp.segmentAnim[i] + dt * 3.4);
+      }
+    }
   }
 
   /**
@@ -1481,6 +1826,7 @@
 
     updatePantographs(dt);
     updatePlayer(dt);
+    updateBlueprint(dt);
   }
 
   /**
@@ -2943,6 +3289,216 @@
   }
 
   /**
+   * Draws the giant quarry wall drafting slate and scaled interactive blueprint projection.
+   * @param {CanvasRenderingContext2D} ctx
+   */
+  function renderWorldBlueprintSlate(ctx) {
+    const bp = engine.blueprint;
+    if (!bp) {
+      return;
+    }
+
+    const slate = getWorldBlueprintRect();
+    const headerH = 20;
+    const footerH = 18;
+    const plotRect = {
+      x: slate.x + 8,
+      y: slate.y + headerH + 2,
+      w: slate.w - 16,
+      h: slate.h - headerH - footerH - 4
+    };
+    const progress = getBlueprintProgress(bp);
+    const pulse = 0.78 + 0.22 * Math.sin(engine.totalTime * 2.8);
+
+    ctx.save();
+
+    // Dark recessed obsidian drafting slate mounted on the quarry wall.
+    ctx.fillStyle = bp.isProjected ? "rgba(5, 16, 34, 0.76)" : "rgba(7, 14, 26, 0.42)";
+    ctx.strokeStyle = bp.isComplete
+      ? `rgba(116, 248, 255, ${0.85 * pulse})`
+      : bp.isProjected
+        ? "rgba(68, 214, 255, 0.52)"
+        : "rgba(68, 214, 255, 0.24)";
+    ctx.lineWidth = bp.isComplete ? 1.8 : 1.2;
+    ctx.beginPath();
+    ctx.roundRect(slate.x, slate.y, slate.w, slate.h, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    // Corner registration brackets on the wall slate.
+    const br = 8;
+    ctx.strokeStyle = bp.isProjected ? "rgba(150, 242, 255, 0.78)" : "rgba(92, 204, 245, 0.35)";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(slate.x + 2, slate.y + br);
+    ctx.lineTo(slate.x + 2, slate.y + 2);
+    ctx.lineTo(slate.x + br, slate.y + 2);
+    ctx.moveTo(slate.x + slate.w - br, slate.y + 2);
+    ctx.lineTo(slate.x + slate.w - 2, slate.y + 2);
+    ctx.lineTo(slate.x + slate.w - 2, slate.y + br);
+    ctx.moveTo(slate.x + 2, slate.y + slate.h - br);
+    ctx.lineTo(slate.x + 2, slate.y + slate.h - 2);
+    ctx.lineTo(slate.x + br, slate.y + slate.h - 2);
+    ctx.moveTo(slate.x + slate.w - br, slate.y + slate.h - 2);
+    ctx.lineTo(slate.x + slate.w - 2, slate.y + slate.h - 2);
+    ctx.lineTo(slate.x + slate.w - 2, slate.y + slate.h - br);
+    ctx.stroke();
+
+    if (!bp.isProjected) {
+      // Etched idle wall guide before projection transfer.
+      ctx.strokeStyle = "rgba(66, 206, 250, 0.16)";
+      ctx.setLineDash([4, 4]);
+      ctx.strokeRect(plotRect.x, plotRect.y, plotRect.w, plotRect.h);
+      ctx.setLineDash([]);
+
+      if (engine.state.current !== GAME_STATES.TITLE) {
+        ctx.fillStyle = `rgba(164, 236, 255, ${0.78 * pulse})`;
+        ctx.font = '700 10.5px "Segoe UI", "Trebuchet MS", sans-serif';
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(
+          "PRESS [T] TO PROJECT BLUEPRINT (1:2.5)",
+          slate.x + slate.w * 0.5,
+          slate.y + slate.h * 0.5
+        );
+      }
+      ctx.restore();
+      return;
+    }
+
+    // Header progress readout + slim progress bar inside the wall slate.
+    const barW = 74;
+    const barH = 5;
+    const barX = slate.x + slate.w - barW - 10;
+    const barY = slate.y + (headerH - barH) * 0.5 + 1;
+
+    ctx.fillStyle = bp.isComplete ? "#d8fbff" : "rgba(182, 240, 255, 0.9)";
+    ctx.font = '700 9.5px "Consolas", "Courier New", monospace';
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(
+      `TRACED ${progress.completed}/${progress.total}`,
+      slate.x + 10,
+      slate.y + headerH * 0.5 + 1
+    );
+
+    ctx.fillStyle = "rgba(12, 34, 62, 0.9)";
+    ctx.fillRect(barX, barY, barW, barH);
+    ctx.fillStyle = bp.isComplete ? "#aef7ff" : "#42d8ff";
+    ctx.fillRect(barX, barY, barW * progress.ratio, barH);
+    ctx.strokeStyle = "rgba(96, 224, 255, 0.45)";
+    ctx.lineWidth = 0.8;
+    ctx.strokeRect(barX, barY, barW, barH);
+
+    // Smooth scaling expansion transform from center of plotRect.
+    const s = 0.25 + 0.75 * bp.scaleProgress;
+    const cx = plotRect.x + plotRect.w * 0.5;
+    const cy = plotRect.y + plotRect.h * 0.5;
+    const scaledPlot = {
+      x: cx - (plotRect.w * s) * 0.5,
+      y: cy - (plotRect.h * s) * 0.5,
+      w: plotRect.w * s,
+      h: plotRect.h * s
+    };
+
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, 0.2 + bp.scaleProgress * 0.8);
+    renderBlueprintGrid(ctx, scaledPlot);
+    renderBlueprintGeometry(ctx, bp, scaledPlot, {
+      showDimensions: false,
+      showLabels: true,
+      interactive: true,
+      isMini: false
+    });
+    ctx.restore();
+
+    // Footer status message or completion prompt.
+    const footerY = slate.y + slate.h - footerH * 0.5;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    if (bp.isComplete) {
+      ctx.fillStyle = `rgba(210, 252, 255, ${0.95 * pulse})`;
+      ctx.font = '700 9.5px "Segoe UI", "Trebuchet MS", sans-serif';
+      ctx.fillText(
+        "BLUEPRINT TRACED — 1:2.5 COMPLETE  [R: RESET]",
+        slate.x + slate.w * 0.5,
+        footerY
+      );
+    } else {
+      const hasError = bp.errorFeedback !== null;
+      const statusText =
+        bp.statusTimer > 0 && bp.statusMessage
+          ? bp.statusMessage
+          : "[Q / 1-6] AIM NODE   [F] SELECT / CONNECT";
+      ctx.fillStyle = hasError ? "#ff8b66" : "rgba(164, 232, 255, 0.84)";
+      ctx.font = '600 9px "Consolas", "Courier New", monospace';
+      ctx.fillText(statusText, slate.x + slate.w * 0.5, footerY, slate.w - 16);
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws glowing projection rays connecting the miniature blueprint panel to the scaled wall slate.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} width
+   * @param {number} height
+   */
+  function renderBlueprintScalingRays(ctx, width, height) {
+    const bp = engine.blueprint;
+    if (!bp || !bp.isProjected) {
+      return;
+    }
+
+    const intensity = Math.max(bp.rayFlash, bp.scaleProgress < 1 ? 0.85 : 0);
+    if (intensity <= 0.02) {
+      return;
+    }
+
+    const panelRect = getBlueprintPanelRect(width, height);
+    const miniPlot = {
+      x: panelRect.plotX,
+      y: panelRect.plotY,
+      w: panelRect.plotW,
+      h: panelRect.plotH
+    };
+
+    const slate = getWorldBlueprintRect();
+    const worldPlot = {
+      x: slate.x + 8,
+      y: slate.y + 22,
+      w: slate.w - 16,
+      h: slate.h - 40
+    };
+    const { scale, offsetX, offsetY } = getWorldTransform(width, height);
+
+    const rayIndices = [0, 1, 4]; // Anchors A, B and Apex E
+    ctx.save();
+    for (let i = 0; i < rayIndices.length; i++) {
+      const node = bp.nodes[rayIndices[i]];
+      const src = projectBlueprintPoint(node, miniPlot);
+      const dstWorld = projectBlueprintPoint(node, worldPlot);
+      const dstX = offsetX + dstWorld.x * scale;
+      const dstY = offsetY + dstWorld.y * scale;
+
+      const grad = ctx.createLinearGradient(src.x, src.y, dstX, dstY);
+      grad.addColorStop(0, `rgba(128, 244, 255, ${0.55 * intensity})`);
+      grad.addColorStop(0.5, `rgba(66, 216, 255, ${0.28 * intensity})`);
+      grad.addColorStop(1, `rgba(168, 250, 255, ${0.5 * intensity})`);
+
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath();
+      ctx.moveTo(src.x, src.y);
+      ctx.lineTo(dstX, dstY);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  /**
    * Renders the full volcanic glass quarry environment across background and world layers.
    * @param {CanvasRenderingContext2D} ctx
    * @param {number} width
@@ -2963,6 +3519,7 @@
     ctx.scale(scale, scale);
 
     renderQuarryBackdropWalls(ctx);
+    renderWorldBlueprintSlate(ctx);
     renderLavaFissures(ctx);
     renderObsidianPlatforms(ctx);
     renderPantographs(ctx);
@@ -3053,7 +3610,7 @@
    */
   function renderControlsHint(ctx, width) {
     const label =
-      "MOVE: A / D or \u2190 / \u2192   |   JUMP: SPACE   |   GRAB / RELEASE: E   |   CLIMB: W / A / S / D";
+      "MOVE: A/D  |  JUMP: SPACE  |  CLIMB: E + WASD  |  PROJECT: T  |  TRACE: Q (1-6) + F  |  RESET: R";
     const fontSize = Math.max(10, Math.min(width * 0.012, 13));
     const padX = 16;
     const pillH = fontSize + 14;
@@ -3203,6 +3760,8 @@
     const opts = options || {};
     const showDimensions = opts.showDimensions !== false;
     const showLabels = opts.showLabels !== false;
+    const isInteractive = opts.interactive === true;
+    const isMini = opts.isMini === true;
     const pulse = 0.8 + 0.2 * Math.sin(engine.totalTime * 2.4);
     const points = blueprint.nodes.map((node) => ({
       ...node,
@@ -3212,7 +3771,7 @@
     ctx.save();
 
     // 1. Dashed construction & alignment reference lines.
-    ctx.strokeStyle = `rgba(92, 214, 255, ${0.38 * pulse})`;
+    ctx.strokeStyle = `rgba(92, 214, 255, ${isInteractive && !isMini ? 0.24 : 0.38 * pulse})`;
     ctx.lineWidth = 1;
     ctx.setLineDash([3, 3]);
     ctx.beginPath();
@@ -3226,24 +3785,94 @@
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // 2. Primary glowing structural blueprint lines.
+    // 2. Primary blueprint lines (distinguish remaining guides vs completed glowing traces).
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
-    ctx.strokeStyle = PALETTE.blueprintLineGlow;
-    ctx.lineWidth = 4.5;
-    ctx.beginPath();
+
     for (let i = 0; i < blueprint.primarySegments.length; i++) {
       const [ia, ib] = blueprint.primarySegments[i];
       const a = points[ia];
       const b = points[ib];
+      const done = blueprint.completedSegments && blueprint.completedSegments[i];
+      const animT = done ? blueprint.segmentAnim[i] : 0;
+
+      if (!isInteractive || !blueprint.isProjected) {
+        ctx.strokeStyle = PALETTE.blueprintLineGlow;
+        ctx.lineWidth = 4.5;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+
+        ctx.strokeStyle = PALETTE.blueprintLineCore;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        continue;
+      }
+
+      // Guide line for remaining untraced segment.
+      ctx.strokeStyle = isMini
+        ? "rgba(88, 212, 255, 0.34)"
+        : "rgba(74, 206, 250, 0.42)";
+      ctx.lineWidth = isMini ? 1.2 : 1.5;
+      ctx.setLineDash(isMini ? [2, 2] : [5, 4]);
+      ctx.beginPath();
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(b.x, b.y);
-    }
-    ctx.stroke();
+      ctx.stroke();
+      ctx.setLineDash([]);
 
-    ctx.strokeStyle = PALETTE.blueprintLineCore;
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
+      // Animated luminous trace over completed segment.
+      if (done && animT > 0) {
+        const endX = a.x + (b.x - a.x) * animT;
+        const endY = a.y + (b.y - a.y) * animT;
+
+        ctx.strokeStyle = blueprint.isComplete
+          ? `rgba(116, 248, 255, ${0.58 * pulse})`
+          : "rgba(66, 216, 255, 0.5)";
+        ctx.lineWidth = isMini ? 4.4 : 6.2;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(endX, endY);
+        ctx.stroke();
+
+        ctx.strokeStyle = "#e6fcff";
+        ctx.lineWidth = isMini ? 1.8 : 2.3;
+        ctx.stroke();
+      }
+    }
+
+    // 2b. Interactive preview tether & invalid connection error flash.
+    if (isInteractive && blueprint.isProjected) {
+      if (
+        blueprint.selectedNodeIndex !== null &&
+        blueprint.cursorNodeIndex !== blueprint.selectedNodeIndex
+      ) {
+        const fromPt = points[blueprint.selectedNodeIndex];
+        const toPt = points[blueprint.cursorNodeIndex];
+        ctx.strokeStyle = "rgba(180, 248, 255, 0.65)";
+        ctx.lineWidth = isMini ? 1 : 1.4;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(fromPt.x, fromPt.y);
+        ctx.lineTo(toPt.x, toPt.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      if (blueprint.errorFeedback) {
+        const err = blueprint.errorFeedback;
+        const alpha = Math.max(0, err.timer / err.duration);
+        const a = points[err.from];
+        const b = points[err.to];
+        ctx.strokeStyle = `rgba(255, 96, 56, ${0.85 * alpha})`;
+        ctx.lineWidth = isMini ? 2.2 : 3.2;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+    }
 
     // 3. Dimension callouts along baseline and vertical axis.
     if (showDimensions && points.length >= 5) {
@@ -3286,39 +3915,64 @@
       ctx.restore();
     }
 
-    // 4. Labeled circular/anchor reference nodes with crosshairs.
+    // 4. Labeled circular/anchor reference nodes with selection & cursor feedback.
     for (let i = 0; i < points.length; i++) {
       const pt = points[i];
       const isAnchor = pt.kind === "anchor";
       const isApex = pt.kind === "apex";
+      const isSelected = isInteractive && blueprint.isProjected && blueprint.selectedNodeIndex === i;
+      const isCursor =
+        isInteractive &&
+        blueprint.isProjected &&
+        !blueprint.isComplete &&
+        blueprint.cursorNodeIndex === i;
 
-      ctx.fillStyle = `rgba(66, 216, 255, ${0.32 * pulse})`;
+      ctx.fillStyle = `rgba(66, 216, 255, ${(isSelected ? 0.55 : 0.32) * pulse})`;
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, isApex ? 6.5 : 5, 0, Math.PI * 2);
+      ctx.arc(pt.x, pt.y, (isApex ? 6.5 : 5) + (isSelected ? 3 : 0), 0, Math.PI * 2);
       ctx.fill();
 
+      if (isSelected) {
+        ctx.strokeStyle = "#fff2b8";
+        ctx.lineWidth = isMini ? 1.5 : 2;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, isMini ? 6.5 : 9, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      if (isCursor) {
+        ctx.strokeStyle = `rgba(128, 246, 255, ${0.95 * pulse})`;
+        ctx.lineWidth = isMini ? 1.2 : 1.6;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, (isMini ? 5.2 : 7.5) + Math.sin(engine.totalTime * 6) * 1.1, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
       if (isAnchor) {
-        ctx.fillStyle = "#081c36";
-        ctx.strokeStyle = PALETTE.blueprintLineCore;
+        const halfBox = isMini ? 3 : 3.8;
+        ctx.fillStyle = isSelected ? "#1d4f78" : "#081c36";
+        ctx.strokeStyle = isSelected ? "#fff2b8" : PALETTE.blueprintLineCore;
         ctx.lineWidth = 1.2;
-        ctx.fillRect(pt.x - 3, pt.y - 3, 6, 6);
-        ctx.strokeRect(pt.x - 3, pt.y - 3, 6, 6);
+        ctx.fillRect(pt.x - halfBox, pt.y - halfBox, halfBox * 2, halfBox * 2);
+        ctx.strokeRect(pt.x - halfBox, pt.y - halfBox, halfBox * 2, halfBox * 2);
       } else {
-        ctx.fillStyle = isApex ? "#d8fbff" : "#0b2444";
-        ctx.strokeStyle = PALETTE.blueprintLineCore;
+        const radius = (isApex ? 3.2 : 2.6) * (isMini ? 1 : 1.25);
+        ctx.fillStyle = isSelected ? "#fff2b8" : isApex ? "#d8fbff" : "#0b2444";
+        ctx.strokeStyle = isSelected ? "#fff2b8" : PALETTE.blueprintLineCore;
         ctx.lineWidth = 1.2;
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, isApex ? 3.2 : 2.6, 0, Math.PI * 2);
+        ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
       }
 
       if (showLabels) {
-        ctx.fillStyle = PALETTE.blueprintLabel;
-        ctx.font = '700 8.5px "Consolas", "Courier New", monospace';
+        ctx.fillStyle = isCursor ? "#ffffff" : PALETTE.blueprintLabel;
+        ctx.font = `700 ${isMini ? 8.5 : 9.5}px "Consolas", "Courier New", monospace`;
         ctx.textAlign = "left";
         ctx.textBaseline = "bottom";
-        ctx.fillText(pt.id, pt.x + 5, pt.y - 3);
+        const tag = isMini ? pt.id : `${i + 1}:${pt.id}`;
+        ctx.fillText(tag, pt.x + (isMini ? 5 : 7), pt.y - 3);
       }
     }
 
@@ -3417,7 +4071,12 @@
     ctx.strokeRect(plotRect.x, plotRect.y, plotRect.w, plotRect.h);
 
     renderBlueprintGrid(ctx, plotRect);
-    renderBlueprintGeometry(ctx, bp, plotRect, { showDimensions: true, showLabels: true });
+    renderBlueprintGeometry(ctx, bp, plotRect, {
+      showDimensions: true,
+      showLabels: true,
+      interactive: true,
+      isMini: true
+    });
 
     // Footer divider & dimension/scale indicator bar.
     const footerTop = rect.y + rect.h - rect.footerH;
@@ -3428,16 +4087,16 @@
     ctx.lineTo(rect.x + rect.w - 6, footerTop);
     ctx.stroke();
 
+    const progress = getBlueprintProgress(bp);
     const footerFont = Math.max(8, Math.min(10, rect.w * 0.043));
     ctx.font = `600 ${footerFont}px "Consolas", "Courier New", monospace`;
-    ctx.fillStyle = "rgba(166, 232, 255, 0.84)";
+    ctx.fillStyle = bp.isComplete ? "#d8fbff" : "rgba(166, 232, 255, 0.84)";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText(
-      `DIM ${bp.widthUnits}x${bp.heightUnits}`,
-      rect.x + 10,
-      footerTop + rect.footerH * 0.5
-    );
+    const leftFooter = bp.isProjected
+      ? (bp.isComplete ? "COMPLETE" : `TRACE ${progress.completed}/${progress.total}`)
+      : `DIM ${bp.widthUnits}x${bp.heightUnits}`;
+    ctx.fillText(leftFooter, rect.x + 10, footerTop + rect.footerH * 0.5);
 
     ctx.textAlign = "right";
     ctx.fillStyle = "rgba(116, 228, 255, 0.9)";
@@ -3466,6 +4125,7 @@
     }
 
     renderMiniatureBlueprintUI(ctx, engine.width, engine.height);
+    renderBlueprintScalingRays(ctx, engine.width, engine.height);
     renderControlsHint(ctx, engine.width);
   }
 
@@ -3505,6 +4165,7 @@
     getColliders: getEnvironmentColliders,
     getPantographs: getPantographInteractiveNodes,
     getBlueprint: () => engine.blueprint,
+    getBlueprintProgress: () => getBlueprintProgress(engine.blueprint),
     getBlueprintPanelRect: () => getBlueprintPanelRect(engine.width, engine.height)
   });
 
