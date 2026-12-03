@@ -379,6 +379,121 @@
     relay: { id: "echo-relay-vault", x: 850, y: 514, w: 34, h: 40 }
   });
 
+  // Phase 13 environmental puzzle configuration (quarry conduits, switches, plates, lifts, nodes).
+  const ENVIRONMENTAL_PUZZLE_SPECS = Object.freeze({
+    INTERACT_RADIUS: 56,
+    switches: [
+      {
+        id: "switch-west",
+        stageId: "west-conduit",
+        ownerType: "player",
+        label: "WEST LEVER",
+        x: 156,
+        y: 248,
+        w: 32,
+        h: 34,
+        platformId: "west-upper",
+        pantographId: "west-pantograph"
+      },
+      {
+        id: "switch-east",
+        stageId: "east-convergence",
+        ownerType: "player",
+        label: "EAST LEVER",
+        x: 1094,
+        y: 248,
+        w: 32,
+        h: 34,
+        platformId: "east-upper",
+        pantographId: "east-pantograph"
+      }
+    ],
+    plates: [
+      {
+        id: "plate-center-left",
+        stageId: "west-conduit",
+        ownerType: "player",
+        label: "LIFT PLATE",
+        requiresSwitchId: "switch-west",
+        x: 380,
+        y: 540,
+        w: 50,
+        h: 14,
+        holdDuration: 0
+      },
+      {
+        id: "shadow-plate-east",
+        stageId: "east-convergence",
+        ownerType: "shadow",
+        label: "SHADOW CONDUIT PAD",
+        requiresSwitchId: "switch-east",
+        x: 1126,
+        y: 486,
+        w: 58,
+        h: 14,
+        holdDuration: 4.5
+      }
+    ],
+    nodes: [
+      {
+        id: "node-apex",
+        stageId: "blueprint-apex",
+        ownerType: "player",
+        label: "APEX NODE",
+        requiresBlueprint: true,
+        x: 622,
+        y: 162,
+        w: 36,
+        h: 46,
+        pantographId: "bridge-pantograph"
+      },
+      {
+        id: "node-east",
+        stageId: "east-convergence",
+        ownerType: "shadow",
+        label: "EAST CONDUIT NODE",
+        requiresPlateId: "shadow-plate-east",
+        x: 1084,
+        y: 454,
+        w: 30,
+        h: 46,
+        pantographId: "east-pantograph"
+      }
+    ],
+    movingPlatforms: [
+      {
+        id: "move-lift-west",
+        stageId: "west-conduit",
+        label: "WEST QUARRY LIFT",
+        axis: "y",
+        x: 440,
+        y: 534,
+        w: 74,
+        h: 16,
+        startX: 440,
+        startY: 534,
+        endX: 440,
+        endY: 286,
+        speed: 1.05
+      },
+      {
+        id: "move-sky-east",
+        stageId: "blueprint-apex",
+        label: "APEX SKY BRIDGE",
+        axis: "x",
+        x: 774,
+        y: 268,
+        w: 84,
+        h: 18,
+        startX: 774,
+        startY: 268,
+        endX: 862,
+        endY: 268,
+        speed: 0.92
+      }
+    ]
+  });
+
   const engine = {
     canvas: null,
     ctx: null,
@@ -400,6 +515,7 @@
     player: null,
     shadow: null,
     shadowWorld: null,
+    puzzles: null,
     audioCtx: null,
     input: {
       left: false,
@@ -772,6 +888,21 @@
           w: gate.w,
           h: gate.h,
           type: "gate"
+        });
+      }
+    }
+
+    const moving = engine.puzzles && engine.puzzles.movingPlatforms;
+    if (moving) {
+      for (let i = 0; i < moving.length; i++) {
+        const mp = moving[i];
+        colliders.push({
+          id: mp.id,
+          x: mp.x,
+          y: mp.y,
+          w: mp.w,
+          h: mp.h,
+          type: "moving-platform"
         });
       }
     }
@@ -1328,7 +1459,8 @@
     player.nearbyClimbTarget = findNearestClimbTarget(player);
     if (engine.input.interactBuffered) {
       engine.input.interactBuffered = false;
-      if (player.nearbyClimbTarget) {
+      const usedPuzzleObject = tryInteractWithPuzzleObject(player);
+      if (!usedPuzzleObject && player.nearbyClimbTarget) {
         attachToLinkage(player, player.nearbyClimbTarget);
         updatePlayerAnimation(player, dt);
         return;
@@ -1467,6 +1599,7 @@
         phase: spec.phase,
         pulsePhase: 0,
         proximity: 0,
+        puzzleBoost: false,
         energyGlow: 0.45,
         elbow: { x: spec.anchorA.x, y: spec.anchorA.y - spec.length1 },
         head: { x: spec.anchorA.x + spec.restOffset.x, y: spec.anchorA.y + spec.restOffset.y },
@@ -1508,10 +1641,14 @@
 
       p.proximity = moveToward(p.proximity, targetProximity, dt * 2.6);
       p.pulsePhase += dt * (1 + p.proximity * 0.85);
+      const puzzleResonance =
+        (engine.blueprint && engine.blueprint.isComplete ? 0.14 : 0) +
+        (p.puzzleBoost ? 0.24 : 0);
       p.energyGlow =
         0.48 +
         0.18 * Math.sin(engine.totalTime * 2.8 + p.phase) +
-        p.proximity * 0.42;
+        p.proximity * 0.42 +
+        puzzleResonance;
 
       updatePantographKinematics(p);
     }
@@ -2594,6 +2731,596 @@
     }
   }
 
+  // ============================================================================
+  // PHASE 13: ENVIRONMENTAL PUZZLES SYSTEM
+  // ============================================================================
+
+  /**
+   * Initializes Quarry environmental puzzle objects, stages, switches, plates, lifts, and nodes.
+   */
+  function createEnvironmentalPuzzles() {
+    engine.puzzles = {
+      solvedCount: 0,
+      allSolved: false,
+      convergencePulse: 0,
+      nearbyInteractableId: null,
+      feedbackMessage: "",
+      feedbackTone: "info",
+      feedbackTimer: 0,
+      stages: [
+        {
+          id: "west-conduit",
+          title: "I. WEST CONDUIT",
+          hint: "Climb west linkage -> [E] West Switch -> Step on Lift Plate",
+          pantographId: "west-pantograph",
+          solved: false,
+          completePulse: 0
+        },
+        {
+          id: "blueprint-apex",
+          title: "II. APEX RESONANCE",
+          hint: "Trace Blueprint (T, Q/1-6, F) -> Reach Apex -> [E] Sync Node",
+          pantographId: "bridge-pantograph",
+          solved: false,
+          completePulse: 0
+        },
+        {
+          id: "east-convergence",
+          title: "III. EAST SHADOW ECHO",
+          hint: "Cross Sky-Bridge -> [E] East Switch -> Let 3s Shadow step on East Pad",
+          pantographId: "east-pantograph",
+          solved: false,
+          completePulse: 0
+        }
+      ],
+      switches: ENVIRONMENTAL_PUZZLE_SPECS.switches.map((spec) => ({
+        id: spec.id,
+        stageId: spec.stageId,
+        ownerType: spec.ownerType,
+        kind: "switch",
+        label: spec.label,
+        x: spec.x,
+        y: spec.y,
+        w: spec.w,
+        h: spec.h,
+        platformId: spec.platformId,
+        pantographId: spec.pantographId,
+        activated: false,
+        animProgress: 0,
+        lockFlash: 0,
+        nearby: false
+      })),
+      plates: ENVIRONMENTAL_PUZZLE_SPECS.plates.map((spec) => ({
+        id: spec.id,
+        stageId: spec.stageId,
+        ownerType: spec.ownerType,
+        kind: "plate",
+        label: spec.label,
+        requiresSwitchId: spec.requiresSwitchId || null,
+        x: spec.x,
+        y: spec.y,
+        w: spec.w,
+        h: spec.h,
+        holdDuration: spec.holdDuration || 0,
+        active: false,
+        latched: false,
+        holdTimer: 0,
+        occupantInside: false,
+        playerInside: false,
+        charge: 0,
+        lockFlash: 0
+      })),
+      nodes: ENVIRONMENTAL_PUZZLE_SPECS.nodes.map((spec) => ({
+        id: spec.id,
+        stageId: spec.stageId,
+        ownerType: spec.ownerType,
+        kind: "node",
+        label: spec.label,
+        requiresBlueprint: Boolean(spec.requiresBlueprint),
+        requiresPlateId: spec.requiresPlateId || null,
+        x: spec.x,
+        y: spec.y,
+        w: spec.w,
+        h: spec.h,
+        pantographId: spec.pantographId,
+        activated: false,
+        animProgress: 0,
+        lockFlash: 0,
+        nearby: false,
+        pulse: 0
+      })),
+      movingPlatforms: ENVIRONMENTAL_PUZZLE_SPECS.movingPlatforms.map((spec) => ({
+        id: spec.id,
+        stageId: spec.stageId,
+        label: spec.label,
+        axis: spec.axis,
+        x: spec.x,
+        y: spec.y,
+        w: spec.w,
+        h: spec.h,
+        startX: spec.startX,
+        startY: spec.startY,
+        endX: spec.endX,
+        endY: spec.endY,
+        speed: spec.speed,
+        active: false,
+        phase: 0,
+        dx: 0,
+        dy: 0,
+        glow: 0
+      }))
+    };
+  }
+
+  /**
+   * Displays a temporary feedback banner message for Phase 13 environmental puzzles.
+   * @param {string} message
+   * @param {"info"|"success"|"hazard"} tone
+   * @param {number} duration
+   */
+  function setPuzzleFeedback(message, tone, duration) {
+    if (!engine.puzzles) {
+      return;
+    }
+    engine.puzzles.feedbackMessage = message;
+    engine.puzzles.feedbackTone = tone;
+    engine.puzzles.feedbackTimer = duration;
+  }
+
+  /**
+   * Finds a puzzle mechanism item by ID inside a list.
+   * @param {Array<object>} list
+   * @param {string|null} id
+   * @returns {object|null}
+   */
+  function findPuzzleItemById(list, id) {
+    if (!list || !id) {
+      return null;
+    }
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === id) {
+        return list[i];
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Evaluates prerequisite activation conditions for a puzzle mechanism.
+   * @param {object} item
+   * @returns {{met: boolean, reason: string}}
+   */
+  function checkPuzzleCondition(item) {
+    const pz = engine.puzzles;
+    if (!pz || !item) {
+      return { met: false, reason: "MECHANISM OFFLINE" };
+    }
+
+    if (item.requiresSwitchId) {
+      const reqSwitch = findPuzzleItemById(pz.switches, item.requiresSwitchId);
+      if (!reqSwitch || !reqSwitch.activated) {
+        const label = reqSwitch ? reqSwitch.label : "REQUIRED SWITCH";
+        return {
+          met: false,
+          reason: `LOCKED: FLIP ${label} FIRST`
+        };
+      }
+    }
+
+    if (item.requiresBlueprint) {
+      if (!engine.blueprint || !engine.blueprint.isComplete) {
+        return {
+          met: false,
+          reason: "LOCKED: COMPLETE BLUEPRINT TRACE (T, Q/1-6, F) FIRST"
+        };
+      }
+    }
+
+    if (item.requiresPlateId) {
+      const reqPlate = findPuzzleItemById(pz.plates, item.requiresPlateId);
+      if (!reqPlate || (!reqPlate.active && !reqPlate.latched)) {
+        const label = reqPlate ? reqPlate.label : "CONDUIT PAD";
+        return {
+          met: false,
+          reason: `LOCKED: ACTIVATE ${label} WITH SHADOW FIRST`
+        };
+      }
+    }
+
+    return { met: true, reason: "" };
+  }
+
+  /**
+   * Attempts to activate a switch, plate, or energy node on behalf of a specific actor source.
+   * @param {object} item
+   * @param {"player"|"shadow"} source
+   * @returns {boolean}
+   */
+  function activatePuzzleMechanism(item, source) {
+    if (!item || item.ownerType !== source) {
+      return false;
+    }
+
+    const cond = checkPuzzleCondition(item);
+    if (!cond.met) {
+      item.lockFlash = 1;
+      setPuzzleFeedback(cond.reason, "hazard", 2.4);
+      return false;
+    }
+
+    if (item.activated) {
+      return true;
+    }
+
+    item.activated = true;
+    if (typeof item.pulse === "number") {
+      item.pulse = 1;
+    }
+    setPuzzleFeedback(`${item.label} ACTIVATED!`, "success", 2.2);
+    return true;
+  }
+
+  /**
+   * Finds the closest player-interactive puzzle switch or energy node within reach.
+   * @param {object} player
+   * @returns {object|null}
+   */
+  function findNearestPuzzleInteractable(player) {
+    const pz = engine.puzzles;
+    if (!pz || !player) {
+      return null;
+    }
+
+    const px = player.x;
+    const py = player.y - player.colliderHeight * 0.48;
+    const maxDist = ENVIRONMENTAL_PUZZLE_SPECS.INTERACT_RADIUS;
+    let best = null;
+    let bestDist = Infinity;
+
+    const candidates = pz.switches.concat(pz.nodes);
+    for (let i = 0; i < candidates.length; i++) {
+      const item = candidates[i];
+      item.nearby = false;
+      if (item.ownerType !== "player" || item.activated) {
+        continue;
+      }
+      const cx = item.x + item.w * 0.5;
+      const cy = item.y + item.h * 0.5;
+      const dist = Math.hypot(px - cx, py - cy);
+      if (dist <= maxDist && dist < bestDist) {
+        best = item;
+        bestDist = dist;
+      }
+    }
+
+    if (best) {
+      best.nearby = true;
+    }
+    pz.nearbyInteractableId = best ? best.id : null;
+    return best;
+  }
+
+  /**
+   * Handles [E] player interaction against switches and energy nodes separately from pantograph climbing.
+   * @param {object} player
+   * @returns {boolean}
+   */
+  function tryInteractWithPuzzleObject(player) {
+    const target = findNearestPuzzleInteractable(player);
+    if (!target) {
+      return false;
+    }
+    activatePuzzleMechanism(target, "player");
+    return true;
+  }
+
+  /**
+   * Updates active movable platforms and carries the standing player smoothly along their motion.
+   * @param {number} dt
+   */
+  function updateMovingPlatformsMotion(dt) {
+    const pz = engine.puzzles;
+    if (!pz) {
+      return;
+    }
+    if (engine.state.current === GAME_STATES.BOOT || engine.state.current === GAME_STATES.PAUSED) {
+      return;
+    }
+
+    const player = engine.player;
+    for (let i = 0; i < pz.movingPlatforms.length; i++) {
+      const mp = pz.movingPlatforms[i];
+      const prevX = mp.x;
+      const prevY = mp.y;
+
+      if (mp.active) {
+        mp.phase += dt * mp.speed;
+        const travel = 0.5 - 0.5 * Math.cos(mp.phase);
+        mp.x = mp.startX + (mp.endX - mp.startX) * travel;
+        mp.y = mp.startY + (mp.endY - mp.startY) * travel;
+        mp.glow = moveToward(mp.glow, 1, dt * 2.5);
+      } else {
+        mp.x = moveToward(mp.x, mp.startX, dt * 90);
+        mp.y = moveToward(mp.y, mp.startY, dt * 90);
+        mp.glow = moveToward(mp.glow, 0, dt * 2.0);
+      }
+
+      mp.dx = mp.x - prevX;
+      mp.dy = mp.y - prevY;
+
+      if (
+        player &&
+        !player.climb &&
+        player.onGround &&
+        player.standingPlatformId === mp.id &&
+        (mp.dx !== 0 || mp.dy !== 0)
+      ) {
+        const halfW = player.colliderWidth * 0.5;
+        player.x = Math.max(
+          PLAYER_PHYSICS.BOUND_LEFT + halfW,
+          Math.min(PLAYER_PHYSICS.BOUND_RIGHT - halfW, player.x + mp.dx)
+        );
+        player.y += mp.dy;
+      }
+    }
+  }
+
+  /**
+   * Evaluates player collisions with player-designated puzzle pressure plates.
+   * @param {number} dt
+   */
+  function updatePlayerPuzzleInteractions(dt) {
+    const pz = engine.puzzles;
+    const player = engine.player;
+    if (!pz || !player) {
+      return;
+    }
+
+    if (!player.climb) {
+      findNearestPuzzleInteractable(player);
+    } else {
+      pz.nearbyInteractableId = null;
+    }
+
+    const playerBox = getPlayerCollider(player);
+
+    for (let i = 0; i < pz.plates.length; i++) {
+      const plate = pz.plates[i];
+      const overlaps = rectsOverlap(playerBox, plate);
+      plate.playerInside = overlaps;
+
+      if (plate.ownerType !== "player") {
+        // Player stepped onto a shadow-only pad -> show lock/echo guidance without activating it.
+        if (overlaps && !plate.occupantInside) {
+          const cond = checkPuzzleCondition(plate);
+          if (!cond.met) {
+            plate.lockFlash = 1;
+            setPuzzleFeedback(cond.reason, "hazard", 2.2);
+          }
+        }
+        continue;
+      }
+
+      if (overlaps) {
+        const cond = checkPuzzleCondition(plate);
+        if (!cond.met) {
+          if (!plate.occupantInside) {
+            plate.lockFlash = 1;
+            setPuzzleFeedback(cond.reason, "hazard", 2.4);
+          }
+          plate.occupantInside = true;
+          plate.active = false;
+        } else {
+          if (!plate.occupantInside && !plate.latched) {
+            setPuzzleFeedback(`${plate.label} ENGAGED — LIFT ONLINE!`, "success", 2.4);
+          }
+          plate.occupantInside = true;
+          plate.active = true;
+          plate.latched = true;
+          plate.charge = moveToward(plate.charge, 1, dt * 6);
+        }
+      } else {
+        plate.occupantInside = false;
+        plate.active = plate.latched;
+        plate.charge = moveToward(plate.charge, plate.latched ? 0.85 : 0, dt * 3);
+      }
+    }
+  }
+
+  /**
+   * Evaluates 3-second delayed shadow collisions with shadow-designated puzzle pads and nodes.
+   * @param {number} dt
+   */
+  function updateShadowPuzzleInteractions(dt) {
+    const pz = engine.puzzles;
+    const shadow = engine.shadow;
+    if (!pz || !shadow) {
+      return;
+    }
+
+    const shadowBox = shadow.active ? getShadowCollider(shadow) : null;
+
+    for (let i = 0; i < pz.plates.length; i++) {
+      const plate = pz.plates[i];
+      if (plate.ownerType !== "shadow") {
+        continue;
+      }
+
+      const overlaps = Boolean(shadowBox && rectsOverlap(shadowBox, plate));
+      if (overlaps) {
+        const cond = checkPuzzleCondition(plate);
+        if (!cond.met) {
+          if (!plate.occupantInside) {
+            plate.lockFlash = 1;
+            setPuzzleFeedback(cond.reason, "hazard", 2.4);
+          }
+          plate.occupantInside = true;
+          plate.active = false;
+        } else {
+          if (!plate.occupantInside && !plate.latched) {
+            setPuzzleFeedback(
+              `SHADOW POWERED ${plate.label} — EAST CONDUIT ONLINE!`,
+              "success",
+              2.6
+            );
+          }
+          plate.occupantInside = true;
+          plate.active = true;
+          plate.latched = true;
+          plate.holdTimer = plate.holdDuration;
+          plate.charge = moveToward(plate.charge, 1, dt * 6);
+        }
+      } else {
+        plate.occupantInside = false;
+        if (plate.holdTimer > 0) {
+          plate.holdTimer = Math.max(0, plate.holdTimer - dt);
+        }
+        plate.active = plate.holdTimer > 0 || plate.latched;
+        plate.charge = moveToward(plate.charge, plate.latched ? 0.9 : 0, dt * 2.5);
+      }
+    }
+
+    // Energize shadow-driven nodes automatically when their shadow pad condition is satisfied.
+    for (let i = 0; i < pz.nodes.length; i++) {
+      const node = pz.nodes[i];
+      if (node.ownerType !== "shadow" || node.activated) {
+        continue;
+      }
+      const cond = checkPuzzleCondition(node);
+      if (cond.met) {
+        activatePuzzleMechanism(node, "shadow");
+      }
+    }
+  }
+
+  /**
+   * Marks an environmental puzzle stage complete and triggers visual feedback.
+   * @param {object} stage
+   */
+  function completePuzzleStage(stage) {
+    if (!stage || stage.solved) {
+      return;
+    }
+    stage.solved = true;
+    stage.completePulse = 1;
+    setPuzzleFeedback(`${stage.title} SOLVED!`, "success", 3.0);
+  }
+
+  /**
+   * Evaluates completion rules across all 3 puzzle stages, moving platforms, and pantograph boosts.
+   * @param {number} dt
+   */
+  function evaluateEnvironmentalPuzzleStages(dt) {
+    const pz = engine.puzzles;
+    if (!pz) {
+      return;
+    }
+
+    const swWest = findPuzzleItemById(pz.switches, "switch-west");
+    const plateWest = findPuzzleItemById(pz.plates, "plate-center-left");
+    const stage1 = findPuzzleItemById(pz.stages, "west-conduit");
+    if (swWest && plateWest && stage1 && swWest.activated && plateWest.latched) {
+      completePuzzleStage(stage1);
+    }
+
+    const nodeApex = findPuzzleItemById(pz.nodes, "node-apex");
+    const stage2 = findPuzzleItemById(pz.stages, "blueprint-apex");
+    if (
+      engine.blueprint &&
+      engine.blueprint.isComplete &&
+      nodeApex &&
+      nodeApex.activated &&
+      stage2
+    ) {
+      completePuzzleStage(stage2);
+    }
+
+    const swEast = findPuzzleItemById(pz.switches, "switch-east");
+    const padEast = findPuzzleItemById(pz.plates, "shadow-plate-east");
+    const nodeEast = findPuzzleItemById(pz.nodes, "node-east");
+    const stage3 = findPuzzleItemById(pz.stages, "east-convergence");
+    if (swEast && padEast && nodeEast && stage3 && swEast.activated && padEast.latched && nodeEast.activated) {
+      completePuzzleStage(stage3);
+    }
+
+    // Activate movable platforms belonging to solved stages.
+    for (let i = 0; i < pz.movingPlatforms.length; i++) {
+      const mp = pz.movingPlatforms[i];
+      const stage = findPuzzleItemById(pz.stages, mp.stageId);
+      mp.active = Boolean(stage && stage.solved);
+    }
+
+    // Synchronize pantograph harmonic boosts with puzzle / blueprint progress.
+    const bpComplete = Boolean(engine.blueprint && engine.blueprint.isComplete);
+    for (let i = 0; i < engine.pantographs.length; i++) {
+      const pant = engine.pantographs[i];
+      const linkedStage = pz.stages.find((s) => s.pantographId === pant.id);
+      pant.puzzleBoost = Boolean(
+        (linkedStage && linkedStage.solved) ||
+          (pant.id === "bridge-pantograph" && bpComplete)
+      );
+    }
+
+    // Count solved stages and trigger Quarry Harmonic Convergence when all 3 solve.
+    let solved = 0;
+    for (let i = 0; i < pz.stages.length; i++) {
+      if (pz.stages[i].solved) {
+        solved++;
+      }
+      if (pz.stages[i].completePulse > 0) {
+        pz.stages[i].completePulse = Math.max(0, pz.stages[i].completePulse - dt * 0.75);
+      }
+    }
+    pz.solvedCount = solved;
+
+    if (solved === pz.stages.length && !pz.allSolved) {
+      pz.allSolved = true;
+      pz.convergencePulse = 1;
+      setPuzzleFeedback("ALL QUARRY PUZZLES SOLVED — HARMONIC CONVERGENCE!", "success", 4.0);
+    }
+    if (pz.convergencePulse > 0) {
+      pz.convergencePulse = Math.max(0, pz.convergencePulse - dt * 0.55);
+    }
+  }
+
+  /**
+   * Main Phase 13 update pass combining player, shadow, animation, and stage condition checks.
+   * @param {number} dt
+   */
+  function updateEnvironmentalPuzzles(dt) {
+    const pz = engine.puzzles;
+    if (!pz) {
+      return;
+    }
+    if (engine.state.current === GAME_STATES.BOOT || engine.state.current === GAME_STATES.PAUSED) {
+      return;
+    }
+
+    if (pz.feedbackTimer > 0) {
+      pz.feedbackTimer = Math.max(0, pz.feedbackTimer - dt);
+    }
+
+    updatePlayerPuzzleInteractions(dt);
+    updateShadowPuzzleInteractions(dt);
+    evaluateEnvironmentalPuzzleStages(dt);
+
+    // Smoothly animate switches, plates, and energy nodes.
+    for (let i = 0; i < pz.switches.length; i++) {
+      const sw = pz.switches[i];
+      sw.animProgress = moveToward(sw.animProgress, sw.activated ? 1 : 0, dt * 4.5);
+      sw.lockFlash = Math.max(0, sw.lockFlash - dt * 1.8);
+    }
+    for (let i = 0; i < pz.plates.length; i++) {
+      pz.plates[i].lockFlash = Math.max(0, pz.plates[i].lockFlash - dt * 1.8);
+    }
+    for (let i = 0; i < pz.nodes.length; i++) {
+      const node = pz.nodes[i];
+      node.animProgress = moveToward(node.animProgress, node.activated ? 1 : 0, dt * 3.2);
+      node.lockFlash = Math.max(0, node.lockFlash - dt * 1.8);
+      node.pulse = Math.max(0, node.pulse - dt * 0.9);
+    }
+  }
+
   /**
    * Initializes canvas, listeners, initial state, and starts the loop.
    */
@@ -2616,6 +3343,7 @@
     createPlayer();
     createShadowReplay();
     createShadowInteractions();
+    createEnvironmentalPuzzles();
     setupInputListeners();
     window.addEventListener("resize", resizeCanvas);
 
@@ -2689,11 +3417,13 @@
     }
 
     updatePantographs(dt);
+    updateMovingPlatformsMotion(dt);
     updatePlayer(dt);
     updateShadowReplay(dt);
     updateShadowInteractions(dt);
     updateGlassSystem(dt);
     updateBlueprint(dt);
+    updateEnvironmentalPuzzles(dt);
   }
 
   /**
@@ -4906,6 +5636,423 @@
   }
 
   /**
+   * Draws glowing cyan/purple quarry conduit paths connecting linked puzzle objects and pantographs.
+   * @param {CanvasRenderingContext2D} ctx
+   */
+  function renderPuzzleConduits(ctx) {
+    const pz = engine.puzzles;
+    if (!pz) {
+      return;
+    }
+
+    const pulse = 0.72 + 0.28 * Math.sin(engine.totalTime * 3.8);
+    const dashOffset = -engine.totalTime * 28;
+    const swWest = findPuzzleItemById(pz.switches, "switch-west");
+    const plateWest = findPuzzleItemById(pz.plates, "plate-center-left");
+    const liftWest = findPuzzleItemById(pz.movingPlatforms, "move-lift-west");
+    const stage1 = findPuzzleItemById(pz.stages, "west-conduit");
+
+    const nodeApex = findPuzzleItemById(pz.nodes, "node-apex");
+    const skyBridge = findPuzzleItemById(pz.movingPlatforms, "move-sky-east");
+    const stage2 = findPuzzleItemById(pz.stages, "blueprint-apex");
+
+    const swEast = findPuzzleItemById(pz.switches, "switch-east");
+    const padEast = findPuzzleItemById(pz.plates, "shadow-plate-east");
+    const nodeEast = findPuzzleItemById(pz.nodes, "node-east");
+    const stage3 = findPuzzleItemById(pz.stages, "east-convergence");
+
+    const pantWest = engine.pantographs.find((p) => p.id === "west-pantograph");
+    const pantBridge = engine.pantographs.find((p) => p.id === "bridge-pantograph");
+    const pantEast = engine.pantographs.find((p) => p.id === "east-pantograph");
+
+    function drawLink(x1, y1, x2, y2, stateMode) {
+      ctx.save();
+      if (stateMode === "solved") {
+        const grad = ctx.createLinearGradient(x1, y1, x2, y2);
+        grad.addColorStop(0, `rgba(74, 224, 255, ${0.85 * pulse})`);
+        grad.addColorStop(0.5, `rgba(186, 122, 255, ${0.82 * pulse})`);
+        grad.addColorStop(1, `rgba(116, 246, 255, ${0.9 * pulse})`);
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = 2.4;
+        ctx.setLineDash([7, 5]);
+        ctx.lineDashOffset = dashOffset;
+      } else if (stateMode === "primed") {
+        ctx.strokeStyle = `rgba(92, 224, 255, ${0.52 * pulse})`;
+        ctx.lineWidth = 1.7;
+        ctx.setLineDash([5, 6]);
+        ctx.lineDashOffset = dashOffset * 0.6;
+      } else {
+        ctx.strokeStyle = "rgba(92, 108, 148, 0.25)";
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 6]);
+      }
+
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    // Circuit I: West Switch -> West Pantograph -> Lift Plate -> Moving Lift.
+    if (swWest && pantWest && plateWest && liftWest) {
+      const m1 = stage1 && stage1.solved ? "solved" : swWest.activated ? "primed" : "idle";
+      drawLink(swWest.x + swWest.w * 0.5, swWest.y + swWest.h, pantWest.head.x, pantWest.head.y, m1);
+      drawLink(pantWest.anchorA.x, pantWest.anchorA.y, plateWest.x + plateWest.w * 0.5, plateWest.y + 8, m1);
+      drawLink(
+        plateWest.x + plateWest.w * 0.5,
+        plateWest.y + 8,
+        liftWest.x + liftWest.w * 0.5,
+        liftWest.y + liftWest.h * 0.5,
+        stage1 && stage1.solved ? "solved" : "idle"
+      );
+    }
+
+    // Circuit II: Blueprint Slate + Bridge Pantograph -> Apex Node -> Sky-Bridge.
+    if (nodeApex && skyBridge && pantBridge) {
+      const slateRect = getWorldBlueprintRect();
+      const bpComplete = Boolean(engine.blueprint && engine.blueprint.isComplete);
+      const m2 = stage2 && stage2.solved ? "solved" : bpComplete ? "primed" : "idle";
+      drawLink(
+        slateRect.x + slateRect.w * 0.5,
+        slateRect.y,
+        nodeApex.x + nodeApex.w * 0.5,
+        nodeApex.y + nodeApex.h,
+        m2
+      );
+      drawLink(
+        pantBridge.head.x,
+        pantBridge.head.y,
+        slateRect.x + slateRect.w,
+        slateRect.y + slateRect.h * 0.68,
+        m2
+      );
+      drawLink(
+        nodeApex.x + nodeApex.w,
+        nodeApex.y + nodeApex.h * 0.5,
+        skyBridge.x,
+        skyBridge.y + skyBridge.h * 0.5,
+        stage2 && stage2.solved ? "solved" : "idle"
+      );
+    }
+
+    // Circuit III: East Switch -> East Pantograph -> Shadow Pad -> East Conduit Node.
+    if (swEast && pantEast && padEast && nodeEast) {
+      const m3 = stage3 && stage3.solved ? "solved" : swEast.activated ? "primed" : "idle";
+      drawLink(swEast.x + swEast.w * 0.5, swEast.y + swEast.h, pantEast.head.x, pantEast.head.y, m3);
+      drawLink(pantEast.anchorB.x, pantEast.anchorB.y, nodeEast.x + nodeEast.w * 0.5, nodeEast.y + nodeEast.h * 0.7, m3);
+      drawLink(
+        padEast.x + padEast.w * 0.5,
+        padEast.y + 8,
+        nodeEast.x + nodeEast.w * 0.5,
+        nodeEast.y + nodeEast.h * 0.65,
+        stage3 && stage3.solved ? "solved" : "idle"
+      );
+    }
+
+    // Quarry Convergence Harmonic Beams once all 3 circuits are solved.
+    if (pz.allSolved && pantWest && pantBridge && pantEast && nodeApex) {
+      drawLink(pantWest.head.x, pantWest.head.y, nodeApex.x + nodeApex.w * 0.5, nodeApex.y + 14, "solved");
+      drawLink(pantEast.head.x, pantEast.head.y, nodeApex.x + nodeApex.w * 0.5, nodeApex.y + 14, "solved");
+    }
+  }
+
+  /**
+   * Renders movable obsidian lift & sky-bridge platforms with rail guides and glowing cores.
+   * @param {CanvasRenderingContext2D} ctx
+   */
+  function renderMovingPlatforms(ctx) {
+    const pz = engine.puzzles;
+    if (!pz || pz.movingPlatforms.length === 0) {
+      return;
+    }
+
+    const pulse = 0.75 + 0.25 * Math.sin(engine.totalTime * 4.0);
+    ctx.save();
+
+    for (let i = 0; i < pz.movingPlatforms.length; i++) {
+      const mp = pz.movingPlatforms[i];
+      const railStartX = mp.startX + mp.w * 0.5;
+      const railStartY = mp.startY + mp.h * 0.5;
+      const railEndX = mp.endX + mp.w * 0.5;
+      const railEndY = mp.endY + mp.h * 0.5;
+
+      // Track rail.
+      ctx.strokeStyle = mp.active
+        ? `rgba(82, 224, 255, ${0.42 * pulse})`
+        : "rgba(92, 108, 138, 0.28)";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(railStartX, railStartY);
+      ctx.lineTo(railEndX, railEndY);
+      ctx.stroke();
+
+      // Track endpoint stops.
+      ctx.fillStyle = mp.active ? "#8ef4ff" : "rgba(128, 148, 178, 0.45)";
+      ctx.beginPath();
+      ctx.arc(railStartX, railStartY, 3.2, 0, Math.PI * 2);
+      ctx.arc(railEndX, railEndY, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Platform beveled metallic-obsidian body.
+      ctx.fillStyle = mp.active ? "#152538" : "#121520";
+      ctx.strokeStyle = mp.active
+        ? `rgba(92, 232, 255, ${0.88 * pulse})`
+        : "rgba(148, 122, 198, 0.45)";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.roundRect(mp.x, mp.y, mp.w, mp.h, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      // Thruster energy strip along top & center.
+      ctx.fillStyle = mp.active
+        ? `rgba(176, 124, 255, ${0.82 * pulse})`
+        : "rgba(255, 132, 62, 0.42)";
+      ctx.fillRect(mp.x + 8, mp.y + 3, mp.w - 16, 3);
+
+      ctx.fillStyle = mp.active ? "#aef7ff" : "rgba(255, 176, 118, 0.72)";
+      ctx.font = '700 7.5px "Consolas", "Courier New", monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(mp.active ? mp.label : "LOCKED PLATFORM", mp.x + mp.w * 0.5, mp.y - 4);
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Renders interactive puzzle switches, player/shadow pressure plates, and crystalline energy nodes.
+   * @param {CanvasRenderingContext2D} ctx
+   */
+  function renderPuzzleMechanisms(ctx) {
+    const pz = engine.puzzles;
+    if (!pz) {
+      return;
+    }
+
+    const pulse = 0.76 + 0.24 * Math.sin(engine.totalTime * 4.4);
+    ctx.save();
+
+    // 1. Player Mechanical Lever Switches.
+    for (let i = 0; i < pz.switches.length; i++) {
+      const sw = pz.switches[i];
+      const cx = sw.x + sw.w * 0.5;
+      const baseY = sw.y + sw.h;
+
+      // Pedestal base.
+      ctx.fillStyle = "#121926";
+      ctx.strokeStyle = sw.activated
+        ? "#6af0ff"
+        : sw.nearby
+          ? "#a6f6ff"
+          : "rgba(110, 194, 232, 0.62)";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(cx - 13, baseY - 12, 26, 12, 3);
+      ctx.fill();
+      ctx.stroke();
+
+      // Animated lever arm (-34 deg to +34 deg).
+      const angle = -0.58 + sw.animProgress * 1.16;
+      const tipX = cx + Math.sin(angle) * 20;
+      const tipY = baseY - 10 - Math.cos(angle) * 20;
+
+      ctx.strokeStyle = sw.activated ? "#b6fbff" : "#8ba8c4";
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(cx, baseY - 10);
+      ctx.lineTo(tipX, tipY);
+      ctx.stroke();
+
+      // Handle orb.
+      ctx.fillStyle = sw.activated
+        ? `rgba(92, 240, 255, ${pulse})`
+        : sw.nearby
+          ? "#7be8ff"
+          : "#3e6f8c";
+      ctx.beginPath();
+      ctx.arc(tipX, tipY, 5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Label / prompt.
+      ctx.fillStyle = sw.activated ? "#c8fbff" : sw.nearby ? "#ffffff" : "rgba(176, 224, 248, 0.85)";
+      ctx.font = '700 8px "Consolas", "Courier New", monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(
+        sw.activated ? `${sw.label}: ON` : sw.nearby ? `[E] FLIP ${sw.label}` : sw.label,
+        cx,
+        sw.y - 3
+      );
+    }
+
+    // 2. Player & Shadow Pressure Plates.
+    for (let i = 0; i < pz.plates.length; i++) {
+      const plate = pz.plates[i];
+      const cx = plate.x + plate.w * 0.5;
+      const baseY = plate.y + plate.h;
+      const isShadow = plate.ownerType === "shadow";
+      const cond = checkPuzzleCondition(plate);
+      const isLockedFlash = plate.lockFlash > 0.05;
+
+      ctx.fillStyle = "#101321";
+      ctx.strokeStyle = isLockedFlash
+        ? `rgba(255, 118, 48, ${Math.min(1, plate.lockFlash)})`
+        : plate.active
+          ? isShadow
+            ? "#dfacff"
+            : "#78f2ff"
+          : cond.met
+            ? isShadow
+              ? "rgba(176, 118, 248, 0.72)"
+              : "rgba(78, 214, 248, 0.72)"
+            : "rgba(255, 128, 62, 0.55)";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(plate.x, baseY - 7, plate.w, 8, 3);
+      ctx.fill();
+      ctx.stroke();
+
+      const depress = plate.active ? 2.5 : 0;
+      ctx.fillStyle = isLockedFlash
+        ? "rgba(255, 108, 46, 0.82)"
+        : plate.active
+          ? isShadow
+            ? `rgba(188, 122, 255, ${0.9 * pulse})`
+            : `rgba(76, 232, 255, ${0.9 * pulse})`
+          : isShadow
+            ? "rgba(134, 88, 214, 0.48)"
+            : "rgba(62, 168, 214, 0.48)";
+      ctx.fillRect(plate.x + 5, baseY - 10 + depress, plate.w - 10, 3.5);
+
+      let tag = plate.label;
+      if (plate.active) {
+        tag = isShadow ? "ECHO ON" : "LIFT ACTIVE";
+      } else if (!cond.met) {
+        tag = "LOCKED";
+      } else if (isShadow && plate.playerInside) {
+        tag = "WAIT 3s ECHO";
+      }
+
+      ctx.fillStyle = isLockedFlash
+        ? "#ffb482"
+        : plate.active
+          ? "#e6fcff"
+          : cond.met
+            ? isShadow
+              ? "#dab8ff"
+              : "#a8efff"
+            : "rgba(255, 168, 104, 0.86)";
+      ctx.font = '700 8px "Consolas", "Courier New", monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(tag, cx, baseY - 13);
+    }
+
+    // 3. Crystalline Energy Nodes.
+    for (let i = 0; i < pz.nodes.length; i++) {
+      const node = pz.nodes[i];
+      const cx = node.x + node.w * 0.5;
+      const baseY = node.y + node.h;
+      const cond = checkPuzzleCondition(node);
+      const isLockedFlash = node.lockFlash > 0.05;
+
+      // Obsidian emitter cradle.
+      ctx.fillStyle = "#141826";
+      ctx.strokeStyle = isLockedFlash
+        ? "#ff7a38"
+        : node.activated
+          ? "#8ef8ff"
+          : cond.met
+            ? "rgba(98, 230, 255, 0.85)"
+            : "rgba(255, 138, 68, 0.52)";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(cx - 15, baseY);
+      ctx.lineTo(cx - 9, baseY - 14);
+      ctx.lineTo(cx + 9, baseY - 14);
+      ctx.lineTo(cx + 15, baseY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      const crystalY = baseY - 29 + Math.sin(engine.totalTime * 3.1 + i * 1.4) * 2.5;
+      if (node.activated || cond.met) {
+        const halo = ctx.createRadialGradient(cx, crystalY, 2, cx, crystalY, 24);
+        halo.addColorStop(
+          0,
+          node.activated ? `rgba(118, 244, 255, ${0.58 * pulse})` : `rgba(88, 214, 255, ${0.26 * pulse})`
+        );
+        halo.addColorStop(
+          0.6,
+          node.activated ? `rgba(182, 122, 255, ${0.32 * pulse})` : "rgba(154, 102, 232, 0.14)"
+        );
+        halo.addColorStop(1, "rgba(0, 0, 0, 0)");
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(cx, crystalY, 24, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = isLockedFlash
+        ? "rgba(255, 114, 52, 0.72)"
+        : node.activated
+          ? "#d4fbff"
+          : cond.met
+            ? "rgba(86, 206, 248, 0.72)"
+            : "rgba(92, 74, 128, 0.45)";
+      ctx.strokeStyle = isLockedFlash
+        ? "#ff9854"
+        : node.activated
+          ? "#4ce4ff"
+          : cond.met
+            ? "#84ecff"
+            : "rgba(255, 152, 86, 0.75)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx, crystalY - 12);
+      ctx.lineTo(cx + 9, crystalY);
+      ctx.lineTo(cx, crystalY + 12);
+      ctx.lineTo(cx - 9, crystalY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      let nodeTag = node.label;
+      if (node.activated) {
+        nodeTag = `${node.label}: SYNCED`;
+      } else if (node.ownerType === "player") {
+        if (!cond.met) {
+          nodeTag = "TRACE BLUEPRINT FIRST";
+        } else if (node.nearby) {
+          nodeTag = `[E] ACTIVATE ${node.label}`;
+        } else {
+          nodeTag = "READY — [E] SYNC";
+        }
+      } else {
+        nodeTag = cond.met ? "SHADOW SYNCING" : "LOCKED";
+      }
+
+      ctx.fillStyle = isLockedFlash
+        ? "#ffb482"
+        : node.activated
+          ? "#c8fbff"
+          : cond.met
+            ? "#9ef4ff"
+            : "rgba(255, 174, 114, 0.85)";
+      ctx.font = '700 8px "Consolas", "Courier New", monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(nodeTag, cx, crystalY - 15);
+    }
+
+    ctx.restore();
+  }
+
+  /**
    * Renders the full volcanic glass quarry environment across background and world layers.
    * @param {CanvasRenderingContext2D} ctx
    * @param {number} width
@@ -4929,9 +6076,12 @@
     renderWorldBlueprintSlate(ctx);
     renderLavaFissures(ctx);
     renderShadowHazardZones(ctx);
+    renderPuzzleConduits(ctx);
     renderObsidianPlatforms(ctx);
+    renderMovingPlatforms(ctx);
     renderGlassFragmentsAndSparks(ctx);
     renderShadowMechanisms(ctx);
+    renderPuzzleMechanisms(ctx);
     renderPantographs(ctx);
     renderShadowTrail(ctx);
     renderShadowCharacter(ctx, engine.shadow);
@@ -5022,7 +6172,7 @@
    */
   function renderControlsHint(ctx, width) {
     const label =
-      "MOVE: A/D  |  JUMP: SPACE  |  CLIMB: E + WASD  |  PROJECT: T  |  TRACE: Q (1-6) + F  |  RESET: R";
+      "MOVE: A/D  |  JUMP: SPACE  |  CLIMB/USE: E + WASD  |  PROJECT: T  |  TRACE: Q (1-6) + F  |  RESET: R";
     const fontSize = Math.max(10, Math.min(width * 0.012, 13));
     const padX = 16;
     const pillH = fontSize + 14;
@@ -5666,6 +6816,135 @@
   }
 
   /**
+   * Draws a compact top-right Phase 13 puzzle circuits tracker & current step instruction.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} width
+   */
+  function renderPuzzleStatusUI(ctx, width) {
+    const pz = engine.puzzles;
+    if (!pz) {
+      return;
+    }
+
+    const pillW = Math.round(Math.max(166, Math.min(width * 0.17, 198)));
+    const x = width - pillW - 16;
+    const estControlsRight = (width + Math.min(width - 24, 620)) * 0.5;
+    const shadowY = x - 14 > estControlsRight ? 16 : 52;
+    const shadowH = engine.shadowWorld ? 54 : 34;
+    const y = shadowY + shadowH + 8;
+    const pillH = 66;
+    const pulse = 0.75 + 0.25 * Math.sin(engine.totalTime * 3.8);
+
+    const activeStage = pz.stages.find((s) => !s.solved) || null;
+    const statusText = pz.allSolved
+      ? "ALL CIRCUITS CONVERGED"
+      : activeStage
+        ? activeStage.title
+        : "QUARRY CONDUITS";
+    const hintText = pz.allSolved
+      ? "Quarry Pantograph Array Solved!"
+      : activeStage
+        ? activeStage.hint
+        : "";
+
+    ctx.save();
+    ctx.fillStyle = "rgba(10, 14, 28, 0.82)";
+    ctx.strokeStyle = pz.allSolved
+      ? `rgba(116, 246, 255, ${0.88 * pulse})`
+      : "rgba(86, 212, 248, 0.52)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(x, y, pillW, pillH, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = pz.allSolved ? "#c8fbff" : "#dcefff";
+    ctx.font = '700 9px "Segoe UI", "Trebuchet MS", sans-serif';
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText("QUARRY PUZZLES", x + 10, y + 11.5);
+
+    ctx.fillStyle = pz.allSolved ? "#9ef4ff" : "#b8a6ff";
+    ctx.font = '700 9px "Consolas", "Courier New", monospace';
+    ctx.textAlign = "right";
+    ctx.fillText(`${pz.solvedCount}/${pz.stages.length}`, x + pillW - 10, y + 11.5);
+
+    // Three puzzle stage status indicators.
+    const slotW = (pillW - 28) / pz.stages.length;
+    for (let i = 0; i < pz.stages.length; i++) {
+      const stage = pz.stages[i];
+      const sx = x + 10 + i * (slotW + 4);
+      const sy = y + 22;
+      ctx.fillStyle = stage.solved
+        ? `rgba(92, 236, 255, ${0.86 * pulse})`
+        : stage === activeStage
+          ? "rgba(176, 118, 255, 0.55)"
+          : "rgba(42, 54, 82, 0.72)";
+      ctx.fillRect(sx, sy, slotW, 4);
+    }
+
+    ctx.fillStyle = pz.allSolved ? "#9ef4ff" : "#96e8ff";
+    ctx.font = '700 8px "Consolas", "Courier New", monospace';
+    ctx.textAlign = "left";
+    ctx.fillText(statusText, x + 10, y + 36, pillW - 20);
+
+    ctx.fillStyle = "rgba(210, 228, 245, 0.85)";
+    ctx.font = '600 7.5px "Segoe UI", "Trebuchet MS", sans-serif';
+    ctx.fillText(hintText, x + 10, y + 51, pillW - 20);
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws a concise HUD toast when environmental puzzles lock, activate, or solve.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} width
+   */
+  function renderPuzzleFeedbackBanner(ctx, width) {
+    const pz = engine.puzzles;
+    if (!pz || pz.feedbackTimer <= 0 || !pz.feedbackMessage) {
+      return;
+    }
+
+    const alpha = Math.min(1, pz.feedbackTimer * 1.4);
+    const isHazard = pz.feedbackTone === "hazard";
+    const isSuccess = pz.feedbackTone === "success";
+    const hasShadowToast = Boolean(
+      engine.shadowWorld && engine.shadowWorld.feedbackTimer > 0 && engine.shadowWorld.feedbackMessage
+    );
+    const y = hasShadowToast ? 84 : 54;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = '700 11px "Segoe UI", "Trebuchet MS", sans-serif';
+    const textW = ctx.measureText(pz.feedbackMessage).width;
+    const pillW = Math.min(width - 40, textW + 28);
+    const pillX = (width - pillW) * 0.5;
+
+    ctx.fillStyle = isHazard
+      ? "rgba(44, 14, 10, 0.9)"
+      : isSuccess
+        ? "rgba(10, 26, 44, 0.9)"
+        : "rgba(14, 14, 28, 0.86)";
+    ctx.strokeStyle = isHazard
+      ? "rgba(255, 134, 56, 0.88)"
+      : isSuccess
+        ? "rgba(92, 236, 255, 0.88)"
+        : "rgba(176, 118, 255, 0.78)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(pillX, y, pillW, 24, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = isHazard ? "#ffd2a6" : isSuccess ? "#d8fbff" : "#ebdfff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(pz.feedbackMessage, width * 0.5, y + 12.5, pillW - 18);
+    ctx.restore();
+  }
+
+  /**
    * Main render pass dispatched by current game state.
    */
   function render() {
@@ -5682,7 +6961,9 @@
 
     renderMiniatureBlueprintUI(ctx, engine.width, engine.height);
     renderShadowStatusUI(ctx, engine.width);
+    renderPuzzleStatusUI(ctx, engine.width);
     renderShadowFeedbackBanner(ctx, engine.width);
+    renderPuzzleFeedbackBanner(ctx, engine.width);
     renderBlueprintScalingRays(ctx, engine.width, engine.height);
     renderControlsHint(ctx, engine.width);
   }
@@ -5762,7 +7043,45 @@
       })),
       fragmentCount: engine.glassFragments.length,
       sparkCount: engine.glassSparks.length
-    })
+    }),
+    getPuzzles: () =>
+      engine.puzzles
+        ? {
+            solvedCount: engine.puzzles.solvedCount,
+            totalCount: engine.puzzles.stages.length,
+            allSolved: engine.puzzles.allSolved,
+            nearbyInteractableId: engine.puzzles.nearbyInteractableId,
+            feedbackMessage: engine.puzzles.feedbackMessage,
+            stages: engine.puzzles.stages.map((s) => ({
+              id: s.id,
+              title: s.title,
+              solved: s.solved
+            })),
+            switches: engine.puzzles.switches.map((sw) => ({
+              id: sw.id,
+              activated: sw.activated,
+              nearby: sw.nearby
+            })),
+            plates: engine.puzzles.plates.map((pl) => ({
+              id: pl.id,
+              ownerType: pl.ownerType,
+              active: pl.active,
+              latched: pl.latched
+            })),
+            nodes: engine.puzzles.nodes.map((n) => ({
+              id: n.id,
+              ownerType: n.ownerType,
+              activated: n.activated,
+              nearby: n.nearby
+            })),
+            movingPlatforms: engine.puzzles.movingPlatforms.map((mp) => ({
+              id: mp.id,
+              active: mp.active,
+              x: mp.x,
+              y: mp.y
+            }))
+          }
+        : null
   });
 
   if (document.readyState === "loading") {
