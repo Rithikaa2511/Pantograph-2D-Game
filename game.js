@@ -5,11 +5,15 @@
     BOOT: "boot",
     MENU: "menu",
     TITLE: "menu",
+    LEVEL_SELECT: "level_select",
     PLAYING: "playing",
     PAUSED: "paused",
+    LEVEL_COMPLETE: "level_complete",
     GAME_OVER: "game_over",
     VICTORY: "victory"
   });
+
+  const PROGRESS_STORAGE_KEY = "obsidian_pantograph_progress_v1";
 
   const CONFIG = Object.freeze({
     MAX_DELTA_TIME: 0.1,
@@ -161,340 +165,1010 @@
     FRAGMENT_MAX_LIFE: 1.85
   });
 
-  // Single-screen quarry geometry defined in 1280x720 virtual world coordinates.
-  const QUARRY_PLATFORMS = Object.freeze([
+  const DEFAULT_CRYSTAL_FACETS = Object.freeze([
+    [0.12, 0.14, 0.42, 0.86, 0.24, 0.92],
+    [0.54, 0.12, 0.84, 0.86, 0.68, 0.14]
+  ]);
+
+  function buildPlatformSpec(spec) {
+    return Object.freeze({
+      id: spec.id,
+      fragile: Boolean(spec.fragile),
+      x: spec.x,
+      y: spec.y,
+      w: spec.w,
+      h: spec.h,
+      bevel: spec.bevel || (spec.h >= 44 ? 12 : 10),
+      underJags: spec.underJags || [0.28, 0.7],
+      facets: spec.facets || DEFAULT_CRYSTAL_FACETS
+    });
+  }
+
+  // Five distinct, complete playable chambers across increasing mechanics and challenge.
+  const LEVELS = Object.freeze([
+    // =========================================================================
+    // LEVEL 1 – THE VOLCANIC QUARRY (Easy)
+    // =========================================================================
     {
-      id: "west-shelf",
-      fragile: false,
-      x: 78,
-      y: 500,
-      w: 228,
-      h: 46,
-      bevel: 12,
-      underJags: [0.22, 0.52, 0.78],
-      facets: [
-        [0.08, 0.15, 0.34, 0.85, 0.2, 0.92],
-        [0.48, 0.1, 0.76, 0.88, 0.6, 0.12]
-      ]
+      number: 1,
+      id: "level-1-quarry",
+      name: "THE VOLCANIC QUARRY",
+      difficulty: "Easy",
+      subtitle: "Learn quarry platforming, pantograph linkage climb, and basic blueprint scaling.",
+      theme: {
+        lavaGlow: "255, 118, 36",
+        lavaMid: "214, 62, 18",
+        mistColor: "46, 168, 224"
+      },
+      spawn: { platformId: "l1-start", offsetX: 84 },
+      platforms: [
+        buildPlatformSpec({ id: "l1-start", fragile: false, x: 80, y: 520, w: 220, h: 46 }),
+        buildPlatformSpec({ id: "l1-mid-low", fragile: false, x: 376, y: 480, w: 200, h: 42 }),
+        buildPlatformSpec({ id: "l1-panto-base", fragile: false, x: 640, y: 440, w: 220, h: 42 }),
+        buildPlatformSpec({ id: "l1-high-east", fragile: false, x: 710, y: 290, w: 186, h: 36 }),
+        buildPlatformSpec({ id: "l1-exit-ledge", fragile: false, x: 970, y: 380, w: 220, h: 46 })
+      ],
+      lavaFissures: [
+        { x: 338, topY: 506, bottomY: 676, width: 28, bend: -8, phase: 0.2 },
+        { x: 924, topY: 492, bottomY: 676, width: 28, bend: 10, phase: 2.1 }
+      ],
+      pantographs: [
+        {
+          id: "l1-pantograph",
+          anchorA: { x: 704, y: 440 },
+          anchorB: { x: 754, y: 440 },
+          length1: 112,
+          length2: 108,
+          bendSign: -1,
+          restOffset: { x: -16, y: -152 },
+          activeOffset: { x: 4, y: -170 },
+          sweepAmp: { x: 10, y: 8 },
+          sweepSpeed: 1.05,
+          proximityRadius: 210,
+          phase: 0.4
+        }
+      ],
+      blueprint: {
+        id: "quarry-triad-01",
+        title: "MINI BLUEPRINT",
+        scaleFactor: 2.0,
+        widthUnits: 100,
+        heightUnits: 70,
+        nodes: [
+          { id: "A", nx: 0.18, ny: 0.8, kind: "anchor" },
+          { id: "B", nx: 0.82, ny: 0.8, kind: "anchor" },
+          { id: "E", nx: 0.5, ny: 0.18, kind: "apex" }
+        ],
+        primarySegments: [
+          [0, 2],
+          [2, 1],
+          [0, 1]
+        ],
+        constructionSegments: []
+      },
+      worldBlueprintRect: { x: 348, y: 244, w: 240, h: 160 },
+      shadowHazards: [
+        { id: "l1-vent-w", label: "WEST FISSURE", x: 316, y: 540, w: 46, h: 120, phase: 0.3 },
+        { id: "l1-vent-e", label: "EAST FISSURE", x: 900, y: 518, w: 48, h: 142, phase: 2.0 }
+      ],
+      shadowMechanisms: null,
+      puzzles: {
+        switches: [],
+        plates: [],
+        nodes: [],
+        movingPlatforms: [],
+        stages: [
+          {
+            id: "l1-blueprint",
+            title: "I. QUARRY BLUEPRINT",
+            hint: "Press [T] to project, then trace all 3 lines ([1-3] + [F]) and climb to the Exit Portal.",
+            pantographId: "l1-pantograph",
+            reqs: { blueprintComplete: true },
+            links: [
+              ["slate", "world", "pantograph", "l1-pantograph"],
+              ["pantograph", "l1-pantograph", "exit", "exit"]
+            ]
+          }
+        ]
+      },
+      exitPortal: { id: "exit-portal", platformId: "l1-exit-ledge", x: 1094, y: 316, w: 48, h: 64 }
     },
+
+    // =========================================================================
+    // LEVEL 2 – THE PANTOGRAPH CHAMBER (Easy to Medium)
+    // =========================================================================
     {
-      id: "west-upper",
-      fragile: true,
-      x: 132,
-      y: 282,
-      w: 192,
-      h: 38,
-      bevel: 10,
-      underJags: [0.3, 0.68],
-      facets: [
-        [0.14, 0.12, 0.42, 0.9, 0.25, 0.95],
-        [0.62, 0.15, 0.88, 0.82, 0.74, 0.15]
-      ]
+      number: 2,
+      id: "level-2-pantograph",
+      name: "THE PANTOGRAPH CHAMBER",
+      difficulty: "Easy to Medium",
+      subtitle: "Climb linked mechanical arms, raise twin quarry lifts, and scale the chamber blueprint.",
+      theme: {
+        lavaGlow: "255, 134, 48",
+        lavaMid: "204, 72, 24",
+        mistColor: "62, 198, 255"
+      },
+      spawn: { platformId: "l2-spawn", offsetX: 64 },
+      platforms: [
+        buildPlatformSpec({ id: "l2-spawn", fragile: false, x: 84, y: 540, w: 210, h: 44 }),
+        buildPlatformSpec({ id: "l2-west-loft", fragile: false, x: 150, y: 286, w: 180, h: 36 }),
+        buildPlatformSpec({ id: "l2-center-dock", fragile: false, x: 374, y: 540, w: 220, h: 42 }),
+        buildPlatformSpec({ id: "l2-apex-forge", fragile: false, x: 546, y: 230, w: 200, h: 36 }),
+        buildPlatformSpec({ id: "l2-east-dock", fragile: false, x: 950, y: 440, w: 240, h: 44 })
+      ],
+      lavaFissures: [
+        { x: 334, topY: 500, bottomY: 676, width: 28, bend: -8, phase: 0.6 },
+        { x: 690, topY: 492, bottomY: 676, width: 32, bend: 8, phase: 1.9 },
+        { x: 910, topY: 492, bottomY: 676, width: 28, bend: 10, phase: 3.1 }
+      ],
+      pantographs: [
+        {
+          id: "l2-panto-west",
+          anchorA: { x: 240, y: 540 },
+          anchorB: { x: 188, y: 540 },
+          length1: 124,
+          length2: 120,
+          bendSign: -1,
+          restOffset: { x: -12, y: -168 },
+          activeOffset: { x: 8, y: -186 },
+          sweepAmp: { x: 12, y: 10 },
+          sweepSpeed: 1.1,
+          proximityRadius: 210,
+          phase: 0.3
+        },
+        {
+          id: "l2-panto-mid",
+          anchorA: { x: 542, y: 540 },
+          anchorB: { x: 584, y: 540 },
+          length1: 112,
+          length2: 108,
+          bendSign: 1,
+          restOffset: { x: -10, y: -140 },
+          activeOffset: { x: -18, y: -158 },
+          sweepAmp: { x: 10, y: 8 },
+          sweepSpeed: 1.25,
+          proximityRadius: 190,
+          phase: 1.8
+        },
+        {
+          id: "l2-panto-east",
+          anchorA: { x: 990, y: 440 },
+          anchorB: { x: 1038, y: 440 },
+          length1: 108,
+          length2: 104,
+          bendSign: 1,
+          restOffset: { x: -12, y: -142 },
+          activeOffset: { x: -18, y: -160 },
+          sweepAmp: { x: 12, y: 9 },
+          sweepSpeed: 1.18,
+          proximityRadius: 200,
+          phase: 3.2
+        }
+      ],
+      blueprint: {
+        id: "chamber-diamond-02",
+        title: "MINI BLUEPRINT",
+        scaleFactor: 2.5,
+        widthUnits: 120,
+        heightUnits: 80,
+        nodes: [
+          { id: "A", nx: 0.16, ny: 0.5, kind: "anchor" },
+          { id: "B", nx: 0.84, ny: 0.5, kind: "anchor" },
+          { id: "C", nx: 0.5, ny: 0.16, kind: "apex" },
+          { id: "D", nx: 0.5, ny: 0.84, kind: "pivot" }
+        ],
+        primarySegments: [
+          [0, 2],
+          [2, 1],
+          [1, 3],
+          [3, 0]
+        ],
+        constructionSegments: [
+          [0, 1],
+          [2, 3]
+        ]
+      },
+      worldBlueprintRect: { x: 520, y: 274, w: 256, h: 170 },
+      shadowHazards: [
+        { id: "l2-vent-w", label: "WEST FISSURE", x: 312, y: 540, w: 46, h: 120, phase: 0.5 },
+        { id: "l2-vent-m", label: "CORE VENT", x: 666, y: 518, w: 48, h: 142, phase: 1.7 },
+        { id: "l2-vent-e", label: "EAST FISSURE", x: 888, y: 518, w: 46, h: 142, phase: 3.0 }
+      ],
+      shadowMechanisms: null,
+      puzzles: {
+        switches: [
+          {
+            id: "l2-switch-1",
+            stageId: "l2-linkage",
+            ownerType: "player",
+            label: "LOFT LEVER",
+            x: 176,
+            y: 252,
+            w: 32,
+            h: 34,
+            platformId: "l2-west-loft",
+            pantographId: "l2-panto-west"
+          }
+        ],
+        plates: [
+          {
+            id: "l2-plate-mid",
+            stageId: "l2-linkage",
+            ownerType: "player",
+            label: "LIFT PLATE",
+            requiresSwitchId: "l2-switch-1",
+            x: 386,
+            y: 526,
+            w: 54,
+            h: 14,
+            holdDuration: 0
+          }
+        ],
+        nodes: [
+          {
+            id: "l2-node-apex",
+            stageId: "l2-chamber-bp",
+            ownerType: "player",
+            label: "FORGE NODE",
+            requiresBlueprint: true,
+            x: 626,
+            y: 184,
+            w: 36,
+            h: 46,
+            pantographId: "l2-panto-mid"
+          }
+        ],
+        movingPlatforms: [
+          {
+            id: "l2-lift-west",
+            stageId: "l2-linkage",
+            label: "CHAMBER LIFT",
+            axis: "y",
+            x: 452,
+            y: 522,
+            w: 76,
+            h: 16,
+            startX: 452,
+            startY: 522,
+            endX: 452,
+            endY: 280,
+            speed: 1.05
+          },
+          {
+            id: "l2-bridge-east",
+            stageId: "l2-chamber-bp",
+            label: "EAST LINK BRIDGE",
+            axis: "x",
+            x: 766,
+            y: 280,
+            w: 88,
+            h: 18,
+            startX: 766,
+            startY: 280,
+            endX: 874,
+            endY: 280,
+            speed: 0.95
+          }
+        ],
+        stages: [
+          {
+            id: "l2-linkage",
+            title: "I. LINKAGE LIFT",
+            hint: "Climb west arm -> [E] Loft Lever -> Step on Lift Plate to raise Chamber Lift.",
+            pantographId: "l2-panto-west",
+            reqs: { switchId: "l2-switch-1", plateId: "l2-plate-mid" },
+            links: [
+              ["switch", "l2-switch-1", "pantograph", "l2-panto-west"],
+              ["plate", "l2-plate-mid", "moving", "l2-lift-west"]
+            ]
+          },
+          {
+            id: "l2-chamber-bp",
+            title: "II. CHAMBER BLUEPRINT",
+            hint: "Trace 4-line Diamond ([T], [1-4]+[F]) -> Ride Lift -> [E] Forge Node -> Exit East.",
+            pantographId: "l2-panto-mid",
+            reqs: { blueprintComplete: true, nodeId: "l2-node-apex" },
+            links: [
+              ["slate", "world", "node", "l2-node-apex"],
+              ["node", "l2-node-apex", "moving", "l2-bridge-east"],
+              ["moving", "l2-bridge-east", "exit", "exit"]
+            ]
+          }
+        ]
+      },
+      exitPortal: { id: "exit-portal", platformId: "l2-east-dock", x: 1110, y: 376, w: 48, h: 64 }
     },
+
+    // =========================================================================
+    // LEVEL 3 – THE SHADOW PASSAGE (Medium)
+    // =========================================================================
     {
-      id: "center-low-left",
-      fragile: false,
-      x: 374,
-      y: 554,
-      w: 186,
-      h: 42,
-      bevel: 10,
-      underJags: [0.28, 0.62],
-      facets: [
-        [0.12, 0.14, 0.44, 0.86, 0.26, 0.92],
-        [0.58, 0.1, 0.86, 0.84, 0.7, 0.16]
-      ]
+      number: 3,
+      id: "level-3-shadow",
+      name: "THE SHADOW PASSAGE",
+      difficulty: "Medium",
+      subtitle: "Coordinate with your 3-second delayed shadow to unlock the passage gate and echo conduits.",
+      theme: {
+        lavaGlow: "238, 92, 64",
+        lavaMid: "178, 38, 72",
+        mistColor: "152, 92, 248"
+      },
+      spawn: { platformId: "l3-spawn", offsetX: 158 },
+      platforms: [
+        buildPlatformSpec({ id: "l3-spawn", fragile: false, x: 80, y: 500, w: 250, h: 46 }),
+        buildPlatformSpec({ id: "l3-step-1", fragile: false, x: 404, y: 520, w: 180, h: 42 }),
+        buildPlatformSpec({ id: "l3-passage-east", fragile: false, x: 660, y: 520, w: 252, h: 42 }),
+        buildPlatformSpec({ id: "l3-shadow-sanctum", fragile: false, x: 974, y: 440, w: 226, h: 46 })
+      ],
+      lavaFissures: [
+        { x: 366, topY: 504, bottomY: 676, width: 28, bend: -6, phase: 0.4 },
+        { x: 622, topY: 504, bottomY: 676, width: 28, bend: 8, phase: 1.6 },
+        { x: 942, topY: 492, bottomY: 676, width: 28, bend: 10, phase: 2.9 }
+      ],
+      pantographs: [
+        {
+          id: "l3-panto-passage",
+          anchorA: { x: 866, y: 520 },
+          anchorB: { x: 904, y: 520 },
+          length1: 96,
+          length2: 92,
+          bendSign: 1,
+          restOffset: { x: -16, y: -118 },
+          activeOffset: { x: -24, y: -136 },
+          sweepAmp: { x: 10, y: 8 },
+          sweepSpeed: 1.25,
+          proximityRadius: 185,
+          phase: 1.4
+        }
+      ],
+      blueprint: {
+        id: "shadow-prism-03",
+        title: "MINI BLUEPRINT",
+        scaleFactor: 2.2,
+        widthUnits: 110,
+        heightUnits: 75,
+        nodes: [
+          { id: "A", nx: 0.16, ny: 0.78, kind: "anchor" },
+          { id: "B", nx: 0.84, ny: 0.78, kind: "anchor" },
+          { id: "C", nx: 0.34, ny: 0.24, kind: "pivot" },
+          { id: "D", nx: 0.66, ny: 0.24, kind: "apex" }
+        ],
+        primarySegments: [
+          [0, 2],
+          [2, 3],
+          [3, 1],
+          [0, 1]
+        ],
+        constructionSegments: [[0, 3], [1, 2]]
+      },
+      worldBlueprintRect: { x: 420, y: 242, w: 240, h: 162 },
+      shadowHazards: [
+        { id: "l3-vent-w", label: "WEST FISSURE", x: 344, y: 518, w: 46, h: 142, phase: 0.4 },
+        { id: "l3-vent-m", label: "CENTER FISSURE", x: 600, y: 518, w: 46, h: 142, phase: 1.6 },
+        { id: "l3-vent-e", label: "EAST FISSURE", x: 920, y: 518, w: 46, h: 142, phase: 2.9 }
+      ],
+      shadowMechanisms: {
+        plate: { id: "echo-plate-west", x: 108, y: 486, w: 62, h: 14, holdDuration: 6.5 },
+        gate: { id: "vault-gate", x: 720, y: 430, w: 18, h: 90 },
+        relay: { id: "echo-relay-vault", x: 812, y: 480, w: 34, h: 40 }
+      },
+      puzzles: {
+        switches: [
+          {
+            id: "l3-switch-sync",
+            stageId: "l3-shadow-pad",
+            ownerType: "player",
+            label: "PASSAGE LEVER",
+            x: 472,
+            y: 486,
+            w: 32,
+            h: 34,
+            platformId: "l3-step-1",
+            pantographId: "l3-panto-passage"
+          }
+        ],
+        plates: [
+          {
+            id: "l3-shadow-pad-2",
+            stageId: "l3-shadow-pad",
+            ownerType: "shadow",
+            label: "SANCTUM ECHO PAD",
+            requiresSwitchId: "l3-switch-sync",
+            x: 1004,
+            y: 426,
+            w: 58,
+            h: 14,
+            holdDuration: 4.5
+          }
+        ],
+        nodes: [
+          {
+            id: "l3-node-sanctum",
+            stageId: "l3-shadow-pad",
+            ownerType: "shadow",
+            label: "SANCTUM NODE",
+            requiresPlateId: "l3-shadow-pad-2",
+            x: 1072,
+            y: 394,
+            w: 30,
+            h: 46,
+            pantographId: "l3-panto-passage"
+          }
+        ],
+        movingPlatforms: [],
+        stages: [
+          {
+            id: "l3-echo-vault",
+            title: "I. ECHO VAULT GATE",
+            hint: "Stand on West Echo Pad -> Cross as 3s Shadow opens Echo Gate & charges Relay.",
+            pantographId: "l3-panto-passage",
+            reqs: { shadowRelay: true },
+            links: [
+              ["shadowPlate", "echo-plate-west", "shadowRelay", "echo-relay-vault"]
+            ]
+          },
+          {
+            id: "l3-shadow-pad",
+            title: "II. SANCTUM ECHO",
+            hint: "[E] Flip Passage Lever -> Stand on Sanctum Echo Pad & step back for 3s Shadow.",
+            pantographId: "l3-panto-passage",
+            reqs: { switchId: "l3-switch-sync", plateId: "l3-shadow-pad-2", nodeId: "l3-node-sanctum" },
+            links: [
+              ["switch", "l3-switch-sync", "plate", "l3-shadow-pad-2"],
+              ["plate", "l3-shadow-pad-2", "node", "l3-node-sanctum"],
+              ["node", "l3-node-sanctum", "exit", "exit"]
+            ]
+          }
+        ]
+      },
+      exitPortal: { id: "exit-portal", platformId: "l3-shadow-sanctum", x: 1134, y: 376, w: 48, h: 64 }
     },
+
+    // =========================================================================
+    // LEVEL 4 – THE SHATTERED DEPTHS (Medium to Hard)
+    // =========================================================================
     {
-      id: "center-bridge",
-      fragile: true,
-      x: 526,
-      y: 424,
-      w: 228,
-      h: 40,
-      bevel: 12,
-      underJags: [0.2, 0.5, 0.82],
-      facets: [
-        [0.1, 0.12, 0.36, 0.88, 0.22, 0.92],
-        [0.44, 0.14, 0.72, 0.86, 0.56, 0.12],
-        [0.74, 0.15, 0.92, 0.78, 0.82, 0.15]
-      ]
+      number: 4,
+      id: "level-4-shattered",
+      name: "THE SHATTERED DEPTHS",
+      difficulty: "Medium to Hard",
+      subtitle: "Navigate fragile obsidian glass shelves alongside pantograph lifts and shadow relays.",
+      theme: {
+        lavaGlow: "255, 102, 34",
+        lavaMid: "194, 48, 22",
+        mistColor: "52, 226, 224"
+      },
+      spawn: { platformId: "l4-spawn", offsetX: 84 },
+      platforms: [
+        buildPlatformSpec({ id: "l4-spawn", fragile: false, x: 80, y: 520, w: 210, h: 44 }),
+        buildPlatformSpec({ id: "l4-glass-west", fragile: true, x: 136, y: 296, w: 186, h: 36 }),
+        buildPlatformSpec({ id: "l4-solid-mid", fragile: false, x: 374, y: 540, w: 192, h: 42 }),
+        buildPlatformSpec({ id: "l4-glass-mid", fragile: true, x: 546, y: 404, w: 190, h: 36 }),
+        buildPlatformSpec({ id: "l4-apex", fragile: false, x: 556, y: 212, w: 176, h: 36 }),
+        buildPlatformSpec({ id: "l4-glass-east", fragile: true, x: 946, y: 290, w: 184, h: 36 }),
+        buildPlatformSpec({ id: "l4-east-base", fragile: false, x: 946, y: 500, w: 250, h: 44 })
+      ],
+      lavaFissures: [
+        { x: 332, topY: 488, bottomY: 676, width: 28, bend: -10, phase: 0.2 },
+        { x: 640, topY: 492, bottomY: 678, width: 34, bend: 8, phase: 1.7 },
+        { x: 904, topY: 486, bottomY: 676, width: 28, bend: 12, phase: 3.1 }
+      ],
+      pantographs: [
+        {
+          id: "l4-panto-west",
+          anchorA: { x: 244, y: 520 },
+          anchorB: { x: 194, y: 520 },
+          length1: 122,
+          length2: 118,
+          bendSign: -1,
+          restOffset: { x: -16, y: -158 },
+          activeOffset: { x: 8, y: -182 },
+          sweepAmp: { x: 14, y: 11 },
+          sweepSpeed: 1.2,
+          proximityRadius: 210,
+          phase: 0.4
+        },
+        {
+          id: "l4-panto-east",
+          anchorA: { x: 1054, y: 500 },
+          anchorB: { x: 1094, y: 500 },
+          length1: 118,
+          length2: 114,
+          bendSign: 1,
+          restOffset: { x: -16, y: -156 },
+          activeOffset: { x: -24, y: -178 },
+          sweepAmp: { x: 12, y: 10 },
+          sweepSpeed: 1.22,
+          proximityRadius: 205,
+          phase: 2.6
+        }
+      ],
+      blueprint: {
+        id: "shattered-truss-04",
+        title: "MINI BLUEPRINT",
+        scaleFactor: 2.5,
+        widthUnits: 120,
+        heightUnits: 80,
+        nodes: [
+          { id: "A", nx: 0.16, ny: 0.8, kind: "anchor" },
+          { id: "B", nx: 0.84, ny: 0.8, kind: "anchor" },
+          { id: "C", nx: 0.28, ny: 0.42, kind: "pivot" },
+          { id: "D", nx: 0.72, ny: 0.42, kind: "pivot" },
+          { id: "E", nx: 0.5, ny: 0.16, kind: "apex" },
+          { id: "O", nx: 0.5, ny: 0.56, kind: "focus" }
+        ],
+        primarySegments: [
+          [0, 2],
+          [2, 4],
+          [4, 3],
+          [3, 1],
+          [2, 3]
+        ],
+        constructionSegments: [[0, 5], [1, 5], [5, 4], [0, 1]]
+      },
+      worldBlueprintRect: { x: 512, y: 248, w: 256, h: 170 },
+      shadowHazards: [
+        { id: "l4-vent-w", label: "WEST FISSURE", x: 310, y: 518, w: 46, h: 142, phase: 0.3 },
+        { id: "l4-vent-c", label: "CENTER FISSURE", x: 614, y: 518, w: 52, h: 142, phase: 1.8 },
+        { id: "l4-vent-e", label: "EAST FISSURE", x: 882, y: 518, w: 46, h: 142, phase: 3.1 }
+      ],
+      shadowMechanisms: null,
+      puzzles: {
+        switches: [
+          {
+            id: "l4-switch-west",
+            stageId: "l4-west-conduit",
+            ownerType: "player",
+            label: "GLASS LEVER W",
+            x: 162,
+            y: 262,
+            w: 32,
+            h: 34,
+            platformId: "l4-glass-west",
+            pantographId: "l4-panto-west"
+          },
+          {
+            id: "l4-switch-east",
+            stageId: "l4-east-echo",
+            ownerType: "player",
+            label: "GLASS LEVER E",
+            x: 1068,
+            y: 256,
+            w: 32,
+            h: 34,
+            platformId: "l4-glass-east",
+            pantographId: "l4-panto-east"
+          }
+        ],
+        plates: [
+          {
+            id: "l4-plate-lift",
+            stageId: "l4-west-conduit",
+            ownerType: "player",
+            label: "DEPTHS LIFT PLATE",
+            requiresSwitchId: "l4-switch-west",
+            x: 384,
+            y: 526,
+            w: 52,
+            h: 14,
+            holdDuration: 0
+          },
+          {
+            id: "l4-shadow-pad",
+            stageId: "l4-east-echo",
+            ownerType: "shadow",
+            label: "DEPTHS ECHO PAD",
+            requiresSwitchId: "l4-switch-east",
+            x: 1124,
+            y: 486,
+            w: 58,
+            h: 14,
+            holdDuration: 4.5
+          }
+        ],
+        nodes: [
+          {
+            id: "l4-node-apex",
+            stageId: "l4-blueprint-apex",
+            ownerType: "player",
+            label: "DEPTHS NODE",
+            requiresBlueprint: true,
+            x: 626,
+            y: 166,
+            w: 36,
+            h: 46,
+            pantographId: "l4-panto-east"
+          },
+          {
+            id: "l4-node-east",
+            stageId: "l4-east-echo",
+            ownerType: "shadow",
+            label: "ECHO CRYSTAL",
+            requiresPlateId: "l4-shadow-pad",
+            x: 1078,
+            y: 454,
+            w: 30,
+            h: 46,
+            pantographId: "l4-panto-east"
+          }
+        ],
+        movingPlatforms: [
+          {
+            id: "l4-lift-mid",
+            stageId: "l4-west-conduit",
+            label: "DEPTHS LIFT",
+            axis: "y",
+            x: 450,
+            y: 522,
+            w: 74,
+            h: 16,
+            startX: 450,
+            startY: 522,
+            endX: 450,
+            endY: 286,
+            speed: 1.12
+          },
+          {
+            id: "l4-sky-east",
+            stageId: "l4-blueprint-apex",
+            label: "VITRIC BRIDGE",
+            axis: "x",
+            x: 752,
+            y: 266,
+            w: 84,
+            h: 18,
+            startX: 752,
+            startY: 266,
+            endX: 856,
+            endY: 266,
+            speed: 0.98
+          }
+        ],
+        stages: [
+          {
+            id: "l4-west-conduit",
+            title: "I. SHATTERED WEST",
+            hint: "Climb west linkage -> [E] Glass Lever W -> Step on Depths Lift Plate.",
+            pantographId: "l4-panto-west",
+            reqs: { switchId: "l4-switch-west", plateId: "l4-plate-lift" },
+            links: [
+              ["switch", "l4-switch-west", "pantograph", "l4-panto-west"],
+              ["plate", "l4-plate-lift", "moving", "l4-lift-mid"]
+            ]
+          },
+          {
+            id: "l4-blueprint-apex",
+            title: "II. VITRIC APEX",
+            hint: "Trace 5-line Blueprint ([T], [1-6]+[F]) -> Ride Lift -> [E] Depths Node.",
+            pantographId: "l4-panto-east",
+            reqs: { blueprintComplete: true, nodeId: "l4-node-apex" },
+            links: [
+              ["slate", "world", "node", "l4-node-apex"],
+              ["node", "l4-node-apex", "moving", "l4-sky-east"]
+            ]
+          },
+          {
+            id: "l4-east-echo",
+            title: "III. ECHO SANCTUM",
+            hint: "Cross to fragile Glass E -> [E] Lever E -> Use 3s Shadow on Depths Echo Pad -> Exit.",
+            pantographId: "l4-panto-east",
+            reqs: { switchId: "l4-switch-east", plateId: "l4-shadow-pad", nodeId: "l4-node-east" },
+            links: [
+              ["switch", "l4-switch-east", "plate", "l4-shadow-pad"],
+              ["plate", "l4-shadow-pad", "node", "l4-node-east"],
+              ["node", "l4-node-east", "exit", "exit"]
+            ]
+          }
+        ]
+      },
+      exitPortal: { id: "exit-portal", platformId: "l4-east-base", x: 966, y: 436, w: 48, h: 64 }
     },
+
+    // =========================================================================
+    // LEVEL 5 – THE OBSIDIAN CORE (Hard – Final Chamber -> VICTORY)
+    // =========================================================================
     {
-      id: "center-apex",
-      fragile: false,
-      x: 544,
-      y: 208,
-      w: 192,
-      h: 36,
-      bevel: 10,
-      underJags: [0.25, 0.7],
-      facets: [
-        [0.14, 0.12, 0.45, 0.88, 0.28, 0.9],
-        [0.56, 0.14, 0.86, 0.85, 0.72, 0.14]
-      ]
-    },
-    {
-      id: "center-low-right",
-      fragile: false,
-      x: 720,
-      y: 554,
-      w: 186,
-      h: 42,
-      bevel: 10,
-      underJags: [0.35, 0.72],
-      facets: [
-        [0.1, 0.16, 0.38, 0.84, 0.22, 0.9],
-        [0.54, 0.12, 0.84, 0.88, 0.68, 0.12]
-      ]
-    },
-    {
-      id: "east-upper",
-      fragile: true,
-      x: 956,
-      y: 282,
-      w: 192,
-      h: 38,
-      bevel: 10,
-      underJags: [0.32, 0.66],
-      facets: [
-        [0.12, 0.15, 0.4, 0.88, 0.24, 0.92],
-        [0.58, 0.12, 0.86, 0.84, 0.72, 0.14]
-      ]
-    },
-    {
-      id: "east-shelf",
-      fragile: false,
-      x: 974,
-      y: 500,
-      w: 228,
-      h: 46,
-      bevel: 12,
-      underJags: [0.24, 0.54, 0.8],
-      facets: [
-        [0.1, 0.14, 0.36, 0.88, 0.22, 0.94],
-        [0.52, 0.1, 0.8, 0.86, 0.64, 0.12]
-      ]
+      number: 5,
+      id: "level-5-core",
+      name: "THE OBSIDIAN CORE",
+      difficulty: "Hard",
+      subtitle: "Master pantograph linkages, 5-line scaling, fragile obsidian, and 3s shadow echoes.",
+      theme: {
+        lavaGlow: "255, 88, 28",
+        lavaMid: "212, 34, 18",
+        mistColor: "136, 120, 255"
+      },
+      spawn: { platformId: "west-shelf", offsetX: 114 },
+      platforms: [
+        buildPlatformSpec({
+          id: "west-shelf",
+          fragile: false,
+          x: 78,
+          y: 500,
+          w: 228,
+          h: 46,
+          underJags: [0.22, 0.52, 0.78]
+        }),
+        buildPlatformSpec({ id: "west-upper", fragile: true, x: 132, y: 282, w: 192, h: 38 }),
+        buildPlatformSpec({ id: "center-low-left", fragile: false, x: 374, y: 554, w: 186, h: 42 }),
+        buildPlatformSpec({ id: "center-bridge", fragile: true, x: 526, y: 424, w: 228, h: 40 }),
+        buildPlatformSpec({ id: "center-apex", fragile: false, x: 534, y: 204, w: 212, h: 36 }),
+        buildPlatformSpec({ id: "center-low-right", fragile: false, x: 720, y: 554, w: 186, h: 42 }),
+        buildPlatformSpec({ id: "east-upper", fragile: true, x: 956, y: 282, w: 192, h: 38 }),
+        buildPlatformSpec({
+          id: "east-shelf",
+          fragile: false,
+          x: 974,
+          y: 500,
+          w: 228,
+          h: 46,
+          underJags: [0.24, 0.54, 0.8]
+        })
+      ],
+      lavaFissures: [
+        { x: 340, topY: 486, bottomY: 676, width: 28, bend: -10, phase: 0.2 },
+        { x: 640, topY: 492, bottomY: 678, width: 34, bend: 8, phase: 1.7 },
+        { x: 940, topY: 486, bottomY: 676, width: 28, bend: 12, phase: 3.1 }
+      ],
+      pantographs: [
+        {
+          id: "west-pantograph",
+          anchorA: { x: 266, y: 500 },
+          anchorB: { x: 214, y: 500 },
+          length1: 124,
+          length2: 120,
+          bendSign: -1,
+          restOffset: { x: -16, y: -158 },
+          activeOffset: { x: 10, y: -182 },
+          sweepAmp: { x: 14, y: 12 },
+          sweepSpeed: 1.15,
+          proximityRadius: 210,
+          phase: 0.3
+        },
+        {
+          id: "bridge-pantograph",
+          anchorA: { x: 766, y: 554 },
+          anchorB: { x: 816, y: 554 },
+          length1: 108,
+          length2: 104,
+          bendSign: 1,
+          restOffset: { x: -24, y: -112 },
+          activeOffset: { x: -34, y: -126 },
+          sweepAmp: { x: 11, y: 9 },
+          sweepSpeed: 1.32,
+          proximityRadius: 190,
+          phase: 2.1
+        },
+        {
+          id: "east-pantograph",
+          anchorA: { x: 1014, y: 500 },
+          anchorB: { x: 1066, y: 500 },
+          length1: 124,
+          length2: 120,
+          bendSign: 1,
+          restOffset: { x: 16, y: -158 },
+          activeOffset: { x: -10, y: -182 },
+          sweepAmp: { x: 14, y: 12 },
+          sweepSpeed: 1.15,
+          proximityRadius: 210,
+          phase: 3.7
+        }
+      ],
+      blueprint: {
+        id: "obsidian-core-05",
+        title: "MINI BLUEPRINT",
+        scaleFactor: 2.5,
+        widthUnits: 120,
+        heightUnits: 80,
+        nodes: [
+          { id: "A", nx: 0.16, ny: 0.8, kind: "anchor" },
+          { id: "B", nx: 0.84, ny: 0.8, kind: "anchor" },
+          { id: "C", nx: 0.28, ny: 0.42, kind: "pivot" },
+          { id: "D", nx: 0.72, ny: 0.42, kind: "pivot" },
+          { id: "E", nx: 0.5, ny: 0.16, kind: "apex" },
+          { id: "O", nx: 0.5, ny: 0.56, kind: "focus" }
+        ],
+        primarySegments: [
+          [0, 2],
+          [2, 4],
+          [4, 3],
+          [3, 1],
+          [2, 3]
+        ],
+        constructionSegments: [[0, 5], [1, 5], [5, 4], [0, 1]]
+      },
+      worldBlueprintRect: { x: 512, y: 248, w: 256, h: 170 },
+      shadowHazards: [
+        { id: "west-vent-hazard", label: "WEST FISSURE", x: 316, y: 518, w: 48, h: 142, phase: 0.3 },
+        { id: "center-vent-hazard", label: "CENTER FISSURE", x: 614, y: 518, w: 52, h: 142, phase: 1.8 },
+        { id: "east-vent-hazard", label: "EAST FISSURE", x: 916, y: 518, w: 48, h: 142, phase: 3.2 }
+      ],
+      shadowMechanisms: {
+        plate: { id: "echo-plate-west", x: 102, y: 486, w: 58, h: 14, holdDuration: 5.5 },
+        gate: { id: "vault-gate", x: 742, y: 464, w: 18, h: 90 },
+        relay: { id: "echo-relay-vault", x: 850, y: 514, w: 34, h: 40 }
+      },
+      puzzles: {
+        switches: [
+          {
+            id: "switch-west",
+            stageId: "west-conduit",
+            ownerType: "player",
+            label: "WEST LEVER",
+            x: 156,
+            y: 248,
+            w: 32,
+            h: 34,
+            platformId: "west-upper",
+            pantographId: "west-pantograph"
+          },
+          {
+            id: "switch-east",
+            stageId: "east-convergence",
+            ownerType: "player",
+            label: "EAST LEVER",
+            x: 1094,
+            y: 248,
+            w: 32,
+            h: 34,
+            platformId: "east-upper",
+            pantographId: "east-pantograph"
+          }
+        ],
+        plates: [
+          {
+            id: "plate-center-left",
+            stageId: "west-conduit",
+            ownerType: "player",
+            label: "LIFT PLATE",
+            requiresSwitchId: "switch-west",
+            x: 380,
+            y: 540,
+            w: 50,
+            h: 14,
+            holdDuration: 0
+          },
+          {
+            id: "shadow-plate-east",
+            stageId: "east-convergence",
+            ownerType: "shadow",
+            label: "SHADOW CONDUIT PAD",
+            requiresSwitchId: "switch-east",
+            x: 1126,
+            y: 486,
+            w: 58,
+            h: 14,
+            holdDuration: 4.5
+          }
+        ],
+        nodes: [
+          {
+            id: "node-apex",
+            stageId: "blueprint-apex",
+            ownerType: "player",
+            label: "APEX NODE",
+            requiresBlueprint: true,
+            x: 576,
+            y: 158,
+            w: 36,
+            h: 46,
+            pantographId: "bridge-pantograph"
+          },
+          {
+            id: "node-east",
+            stageId: "east-convergence",
+            ownerType: "shadow",
+            label: "EAST CONDUIT NODE",
+            requiresPlateId: "shadow-plate-east",
+            x: 1084,
+            y: 454,
+            w: 30,
+            h: 46,
+            pantographId: "east-pantograph"
+          }
+        ],
+        movingPlatforms: [
+          {
+            id: "move-lift-west",
+            stageId: "west-conduit",
+            label: "WEST QUARRY LIFT",
+            axis: "y",
+            x: 440,
+            y: 534,
+            w: 74,
+            h: 16,
+            startX: 440,
+            startY: 534,
+            endX: 440,
+            endY: 286,
+            speed: 1.05
+          },
+          {
+            id: "move-sky-east",
+            stageId: "blueprint-apex",
+            label: "APEX SKY BRIDGE",
+            axis: "x",
+            x: 774,
+            y: 268,
+            w: 84,
+            h: 18,
+            startX: 774,
+            startY: 268,
+            endX: 862,
+            endY: 268,
+            speed: 0.92
+          }
+        ],
+        stages: [
+          {
+            id: "west-conduit",
+            title: "I. WEST CONDUIT",
+            hint: "Climb west linkage -> [E] West Lever -> Step on Lift Plate.",
+            pantographId: "west-pantograph",
+            reqs: { switchId: "switch-west", plateId: "plate-center-left" },
+            links: [
+              ["switch", "switch-west", "pantograph", "west-pantograph"],
+              ["plate", "plate-center-left", "moving", "move-lift-west"]
+            ]
+          },
+          {
+            id: "blueprint-apex",
+            title: "II. APEX RESONANCE",
+            hint: "Trace 5-line Blueprint ([T], [1-6]+[F]) -> Ride Lift -> [E] Apex Node.",
+            pantographId: "bridge-pantograph",
+            reqs: { blueprintComplete: true, nodeId: "node-apex" },
+            links: [
+              ["slate", "world", "node", "node-apex"],
+              ["node", "node-apex", "moving", "move-sky-east"]
+            ]
+          },
+          {
+            id: "east-convergence",
+            title: "III. EAST SHADOW ECHO",
+            hint: "[E] East Lever -> Shadow on East Pad -> Ascend back to Apex Exit!",
+            pantographId: "east-pantograph",
+            reqs: { switchId: "switch-east", plateId: "shadow-plate-east", nodeId: "node-east" },
+            links: [
+              ["switch", "switch-east", "pantograph", "east-pantograph"],
+              ["plate", "shadow-plate-east", "node", "node-east"],
+              ["node", "node-east", "exit", "exit"]
+            ]
+          }
+        ]
+      },
+      exitPortal: { id: "exit-portal", platformId: "center-apex", x: 676, y: 140, w: 48, h: 64 }
     }
   ]);
 
-  // Glowing lava fissures rising in the gaps between platforms.
-  const LAVA_FISSURES = Object.freeze([
-    { x: 340, topY: 486, bottomY: 676, width: 28, bend: -10, phase: 0.2 },
-    { x: 640, topY: 492, bottomY: 678, width: 34, bend: 8, phase: 1.7 },
-    { x: 940, topY: 486, bottomY: 676, width: 28, bend: 12, phase: 3.1 }
-  ]);
+  // Helper getters referencing the active chamber configuration cleanly.
+  function getLevelByNumber(num) {
+    const idx = Math.max(0, Math.min(LEVELS.length - 1, (Number(num) || 1) - 1));
+    return LEVELS[idx];
+  }
 
-  // Background volcanic rock spires and fissure seams in quarry wall cliffs.
+  function getCurrentLevel() {
+    return getLevelByNumber(engine.currentLevelNumber);
+  }
+
+  // Legacy default views bound to Level 5 (the full quarry layout) / active level.
+  const QUARRY_PLATFORMS = LEVELS[4].platforms;
+  const LAVA_FISSURES = LEVELS[4].lavaFissures;
   const CLIFF_VEINS = Object.freeze([
     { points: [[190, 320], [176, 396], [192, 466], [182, 540], [196, 648]], phase: 0.4 },
     { points: [[462, 260], [450, 336], [468, 412], [454, 510]], phase: 1.9 },
     { points: [[818, 250], [834, 344], [814, 428], [826, 514]], phase: 2.8 },
     { points: [[1094, 320], [1110, 404], [1092, 476], [1106, 558], [1090, 648]], phase: 4.1 }
   ]);
-
-  // Mechanical pantograph linkage assemblies anchored onto quarry obsidian platforms.
-  const PANTOGRAPH_SPECS = Object.freeze([
-    {
-      id: "west-pantograph",
-      anchorA: { x: 266, y: 500 },
-      anchorB: { x: 214, y: 500 },
-      length1: 124,
-      length2: 120,
-      bendSign: -1,
-      restOffset: { x: -16, y: -158 },
-      activeOffset: { x: 10, y: -182 },
-      sweepAmp: { x: 14, y: 12 },
-      sweepSpeed: 1.15,
-      proximityRadius: 210,
-      phase: 0.3
-    },
-    {
-      id: "bridge-pantograph",
-      anchorA: { x: 766, y: 554 },
-      anchorB: { x: 816, y: 554 },
-      length1: 108,
-      length2: 104,
-      bendSign: 1,
-      restOffset: { x: -24, y: -112 },
-      activeOffset: { x: -34, y: -126 },
-      sweepAmp: { x: 11, y: 9 },
-      sweepSpeed: 1.32,
-      proximityRadius: 190,
-      phase: 2.1
-    },
-    {
-      id: "east-pantograph",
-      anchorA: { x: 1014, y: 500 },
-      anchorB: { x: 1066, y: 500 },
-      length1: 124,
-      length2: 120,
-      bendSign: 1,
-      restOffset: { x: 16, y: -158 },
-      activeOffset: { x: -10, y: -182 },
-      sweepAmp: { x: 14, y: 12 },
-      sweepSpeed: 1.15,
-      proximityRadius: 210,
-      phase: 3.7
-    }
-  ]);
-
-  // Miniature blueprint schematic templates (normalized 0..1 coordinates, reusable for Phase 9).
-  const BLUEPRINT_SCHEMATIC = Object.freeze({
-    id: "vitric-vault-01",
-    title: "MINI BLUEPRINT",
-    scaleFactor: 2.5,
-    widthUnits: 120,
-    heightUnits: 80,
-    nodes: [
-      { id: "A", nx: 0.16, ny: 0.8, kind: "anchor" },
-      { id: "B", nx: 0.84, ny: 0.8, kind: "anchor" },
-      { id: "C", nx: 0.28, ny: 0.42, kind: "pivot" },
-      { id: "D", nx: 0.72, ny: 0.42, kind: "pivot" },
-      { id: "E", nx: 0.5, ny: 0.16, kind: "apex" },
-      { id: "O", nx: 0.5, ny: 0.56, kind: "focus" }
-    ],
-    primarySegments: [
-      [0, 2],
-      [2, 4],
-      [4, 3],
-      [3, 1],
-      [2, 3]
-    ],
-    constructionSegments: [
-      [0, 5],
-      [1, 5],
-      [5, 4],
-      [0, 1]
-    ]
-  });
-
-  // Thermal fissure hazard zones over the three quarry lava vents (shadow-reactive).
-  const SHADOW_HAZARD_ZONES = Object.freeze([
-    { id: "west-vent-hazard", label: "WEST FISSURE", x: 316, y: 472, w: 48, h: 188, phase: 0.3 },
-    { id: "center-vent-hazard", label: "CENTER FISSURE", x: 614, y: 478, w: 52, h: 182, phase: 1.8 },
-    { id: "east-vent-hazard", label: "EAST FISSURE", x: 916, y: 472, w: 48, h: 188, phase: 3.2 }
-  ]);
-
-  const SHADOW_MECHANISM_SPECS = Object.freeze({
-    plate: { id: "echo-plate-west", x: 102, y: 486, w: 58, h: 14, holdDuration: 4.5 },
-    gate: { id: "vault-gate", x: 742, y: 464, w: 18, h: 90 },
-    relay: { id: "echo-relay-vault", x: 850, y: 514, w: 34, h: 40 }
-  });
-
-  // Phase 13 environmental puzzle configuration (quarry conduits, switches, plates, lifts, nodes).
+  const PANTOGRAPH_SPECS = LEVELS[4].pantographs;
+  const BLUEPRINT_SCHEMATIC = LEVELS[4].blueprint;
+  const SHADOW_HAZARD_ZONES = LEVELS[4].shadowHazards;
+  const SHADOW_MECHANISM_SPECS = LEVELS[4].shadowMechanisms;
   const ENVIRONMENTAL_PUZZLE_SPECS = Object.freeze({
     INTERACT_RADIUS: 56,
-    switches: [
-      {
-        id: "switch-west",
-        stageId: "west-conduit",
-        ownerType: "player",
-        label: "WEST LEVER",
-        x: 156,
-        y: 248,
-        w: 32,
-        h: 34,
-        platformId: "west-upper",
-        pantographId: "west-pantograph"
-      },
-      {
-        id: "switch-east",
-        stageId: "east-convergence",
-        ownerType: "player",
-        label: "EAST LEVER",
-        x: 1094,
-        y: 248,
-        w: 32,
-        h: 34,
-        platformId: "east-upper",
-        pantographId: "east-pantograph"
-      }
-    ],
-    plates: [
-      {
-        id: "plate-center-left",
-        stageId: "west-conduit",
-        ownerType: "player",
-        label: "LIFT PLATE",
-        requiresSwitchId: "switch-west",
-        x: 380,
-        y: 540,
-        w: 50,
-        h: 14,
-        holdDuration: 0
-      },
-      {
-        id: "shadow-plate-east",
-        stageId: "east-convergence",
-        ownerType: "shadow",
-        label: "SHADOW CONDUIT PAD",
-        requiresSwitchId: "switch-east",
-        x: 1126,
-        y: 486,
-        w: 58,
-        h: 14,
-        holdDuration: 4.5
-      }
-    ],
-    nodes: [
-      {
-        id: "node-apex",
-        stageId: "blueprint-apex",
-        ownerType: "player",
-        label: "APEX NODE",
-        requiresBlueprint: true,
-        x: 622,
-        y: 162,
-        w: 36,
-        h: 46,
-        pantographId: "bridge-pantograph"
-      },
-      {
-        id: "node-east",
-        stageId: "east-convergence",
-        ownerType: "shadow",
-        label: "EAST CONDUIT NODE",
-        requiresPlateId: "shadow-plate-east",
-        x: 1084,
-        y: 454,
-        w: 30,
-        h: 46,
-        pantographId: "east-pantograph"
-      }
-    ],
-    movingPlatforms: [
-      {
-        id: "move-lift-west",
-        stageId: "west-conduit",
-        label: "WEST QUARRY LIFT",
-        axis: "y",
-        x: 440,
-        y: 534,
-        w: 74,
-        h: 16,
-        startX: 440,
-        startY: 534,
-        endX: 440,
-        endY: 286,
-        speed: 1.05
-      },
-      {
-        id: "move-sky-east",
-        stageId: "blueprint-apex",
-        label: "APEX SKY BRIDGE",
-        axis: "x",
-        x: 774,
-        y: 268,
-        w: 84,
-        h: 18,
-        startX: 774,
-        startY: 268,
-        endX: 862,
-        endY: 268,
-        speed: 0.92
-      }
-    ]
+    switches: LEVELS[4].puzzles.switches,
+    plates: LEVELS[4].puzzles.plates,
+    nodes: LEVELS[4].puzzles.nodes,
+    movingPlatforms: LEVELS[4].puzzles.movingPlatforms
   });
 
   const engine = {
@@ -519,11 +1193,18 @@
     shadow: null,
     shadowWorld: null,
     puzzles: null,
+    exitPortal: null,
     hud: null,
     audioCtx: null,
     ui: null,
     listenersRegistered: false,
     menuSubscreen: "main",
+    levelSelectReturnState: GAME_STATES.MENU,
+    currentLevelNumber: 1,
+    progress: {
+      unlockedLevel: 1,
+      completedLevels: []
+    },
     runElapsed: 0,
     outcome: {
       type: null,
@@ -620,9 +1301,10 @@
    * @param {boolean} randomizeProgress
    */
   function resetSpark(spark, randomizeProgress) {
-    const fromFissure = Math.random() < 0.72;
+    const levelFissures = getCurrentLevel().lavaFissures || LAVA_FISSURES;
+    const fromFissure = Math.random() < 0.72 && levelFissures.length > 0;
     if (fromFissure) {
-      const fissure = LAVA_FISSURES[Math.floor(Math.random() * LAVA_FISSURES.length)];
+      const fissure = levelFissures[Math.floor(Math.random() * levelFissures.length)];
       spark.x = fissure.x + (Math.random() - 0.5) * fissure.width * 0.75;
       spark.y = fissure.topY + Math.random() * (fissure.bottomY - fissure.topY) * 0.55;
     } else {
@@ -675,9 +1357,10 @@
       });
     }
 
+    const levelPlatforms = getCurrentLevel().platforms || QUARRY_PLATFORMS;
     engine.glints = [];
     for (let i = 0; i < CONFIG.GLINT_COUNT; i++) {
-      const platform = QUARRY_PLATFORMS[i % QUARRY_PLATFORMS.length];
+      const platform = levelPlatforms[i % levelPlatforms.length];
       engine.glints.push({
         platformId: platform.id,
         x: platform.x + 14 + Math.random() * Math.max(10, platform.w - 28),
@@ -738,6 +1421,11 @@
         event.preventDefault();
         return;
       }
+      if (engine.state.current === GAME_STATES.LEVEL_SELECT && (code === "Escape" || key === "escape")) {
+        setState(engine.levelSelectReturnState || GAME_STATES.MENU);
+        event.preventDefault();
+        return;
+      }
       if (
         engine.state.current === GAME_STATES.MENU &&
         (code === "Escape" || key === "escape") &&
@@ -752,6 +1440,11 @@
     if (isDown && !event.repeat && (code === "Enter" || key === "enter")) {
       if (engine.state.current === GAME_STATES.MENU && engine.menuSubscreen === "main") {
         startNewGame();
+        event.preventDefault();
+        return;
+      }
+      if (engine.state.current === GAME_STATES.LEVEL_COMPLETE) {
+        continueToNextLevel();
         event.preventDefault();
         return;
       }
@@ -872,9 +1565,12 @@
    * Creates the custom explorer character anchored on the starting quarry platform.
    */
   function createPlayer() {
+    const level = getCurrentLevel();
+    const levelPlatforms = level.platforms || QUARRY_PLATFORMS;
+    const spawn = level.spawn || PLAYER_SPAWN;
     const platform =
-      QUARRY_PLATFORMS.find((p) => p.id === PLAYER_SPAWN.platformId) || QUARRY_PLATFORMS[0];
-    const startX = platform.x + PLAYER_SPAWN.offsetX;
+      levelPlatforms.find((p) => p.id === spawn.platformId) || levelPlatforms[0];
+    const startX = platform.x + spawn.offsetX;
     const startY = platform.y;
 
     engine.player = {
@@ -932,7 +1628,8 @@
    */
   function getEnvironmentColliders() {
     const colliders = [];
-    const sourcePlatforms = engine.platforms.length > 0 ? engine.platforms : QUARRY_PLATFORMS;
+    const sourcePlatforms =
+      engine.platforms.length > 0 ? engine.platforms : getCurrentLevel().platforms || QUARRY_PLATFORMS;
     for (let i = 0; i < sourcePlatforms.length; i++) {
       const p = sourcePlatforms[i];
       if (p.state === "shattered") {
@@ -1655,7 +2352,8 @@
    * Initializes all mechanical pantograph assemblies from PANTOGRAPH_SPECS.
    */
   function createPantographs() {
-    engine.pantographs = PANTOGRAPH_SPECS.map((spec) => {
+    const specs = getCurrentLevel().pantographs || [];
+    engine.pantographs = specs.map((spec) => {
       const assembly = {
         id: spec.id,
         anchorA: { x: spec.anchorA.x, y: spec.anchorA.y },
@@ -1754,28 +2452,29 @@
    * @returns {{x: number, y: number, w: number, h: number}}
    */
   function getWorldBlueprintRect() {
-    return WORLD_BLUEPRINT_RECT;
+    return getCurrentLevel().worldBlueprintRect || WORLD_BLUEPRINT_RECT;
   }
 
   /**
    * Initializes the miniature blueprint data model and Phase 9 tracing/scaling state.
    */
   function createBlueprint() {
-    const segCount = BLUEPRINT_SCHEMATIC.primarySegments.length;
+    const schema = getCurrentLevel().blueprint || BLUEPRINT_SCHEMATIC;
+    const segCount = schema.primarySegments.length;
     engine.blueprint = {
-      id: BLUEPRINT_SCHEMATIC.id,
-      title: BLUEPRINT_SCHEMATIC.title,
-      scaleFactor: BLUEPRINT_SCHEMATIC.scaleFactor,
-      widthUnits: BLUEPRINT_SCHEMATIC.widthUnits,
-      heightUnits: BLUEPRINT_SCHEMATIC.heightUnits,
-      nodes: BLUEPRINT_SCHEMATIC.nodes.map((node) => ({
+      id: schema.id,
+      title: schema.title,
+      scaleFactor: schema.scaleFactor,
+      widthUnits: schema.widthUnits,
+      heightUnits: schema.heightUnits,
+      nodes: schema.nodes.map((node) => ({
         id: node.id,
         nx: node.nx,
         ny: node.ny,
         kind: node.kind
       })),
-      primarySegments: BLUEPRINT_SCHEMATIC.primarySegments.map((seg) => [seg[0], seg[1]]),
-      constructionSegments: BLUEPRINT_SCHEMATIC.constructionSegments.map((seg) => [seg[0], seg[1]]),
+      primarySegments: schema.primarySegments.map((seg) => [seg[0], seg[1]]),
+      constructionSegments: (schema.constructionSegments || []).map((seg) => [seg[0], seg[1]]),
       isProjected: false,
       scaleProgress: 0,
       rayFlash: 0,
@@ -2303,6 +3002,10 @@
    * Initializes Phase 11 shadow hazard zones and shadow-activated puzzle mechanisms.
    */
   function createShadowInteractions() {
+    const level = getCurrentLevel();
+    const hazards = level.shadowHazards || [];
+    const mech = level.shadowMechanisms;
+
     engine.shadowWorld = {
       stability: 100,
       hazardHits: 0,
@@ -2310,7 +3013,7 @@
       feedbackMessage: "",
       feedbackTone: "info",
       feedbackTimer: 0,
-      hazards: SHADOW_HAZARD_ZONES.map((h) => ({
+      hazards: hazards.map((h) => ({
         id: h.id,
         label: h.label,
         x: h.x,
@@ -2321,37 +3024,44 @@
         shadowInside: false,
         surgePulse: 0
       })),
-      plate: {
-        id: SHADOW_MECHANISM_SPECS.plate.id,
-        x: SHADOW_MECHANISM_SPECS.plate.x,
-        y: SHADOW_MECHANISM_SPECS.plate.y,
-        w: SHADOW_MECHANISM_SPECS.plate.w,
-        h: SHADOW_MECHANISM_SPECS.plate.h,
-        active: false,
-        shadowInside: false,
-        playerInside: false,
-        charge: 0
-      },
-      gate: {
-        id: SHADOW_MECHANISM_SPECS.gate.id,
-        x: SHADOW_MECHANISM_SPECS.gate.x,
-        y: SHADOW_MECHANISM_SPECS.gate.y,
-        w: SHADOW_MECHANISM_SPECS.gate.w,
-        h: SHADOW_MECHANISM_SPECS.gate.h,
-        isOpen: false,
-        openProgress: 0,
-        holdTimer: 0
-      },
-      relay: {
-        id: SHADOW_MECHANISM_SPECS.relay.id,
-        x: SHADOW_MECHANISM_SPECS.relay.x,
-        y: SHADOW_MECHANISM_SPECS.relay.y,
-        w: SHADOW_MECHANISM_SPECS.relay.w,
-        h: SHADOW_MECHANISM_SPECS.relay.h,
-        activated: false,
-        shadowInside: false,
-        pulse: 0
-      }
+      plate: mech && mech.plate
+        ? {
+            id: mech.plate.id,
+            x: mech.plate.x,
+            y: mech.plate.y,
+            w: mech.plate.w,
+            h: mech.plate.h,
+            holdDuration: mech.plate.holdDuration || 4.5,
+            active: false,
+            shadowInside: false,
+            playerInside: false,
+            charge: 0
+          }
+        : null,
+      gate: mech && mech.gate
+        ? {
+            id: mech.gate.id,
+            x: mech.gate.x,
+            y: mech.gate.y,
+            w: mech.gate.w,
+            h: mech.gate.h,
+            isOpen: false,
+            openProgress: 0,
+            holdTimer: 0
+          }
+        : null,
+      relay: mech && mech.relay
+        ? {
+            id: mech.relay.id,
+            x: mech.relay.x,
+            y: mech.relay.y,
+            w: mech.relay.w,
+            h: mech.relay.h,
+            activated: false,
+            shadowInside: false,
+            pulse: 0
+          }
+        : null
     };
   }
 
@@ -2391,9 +3101,11 @@
 
     // Track whether the player is inspecting the echo plate for clear HUD guidance.
     const player = engine.player;
-    sw.plate.playerInside = Boolean(
-      player && rectsOverlap(getPlayerCollider(player), sw.plate)
-    );
+    if (sw.plate) {
+      sw.plate.playerInside = Boolean(
+        player && rectsOverlap(getPlayerCollider(player), sw.plate)
+      );
+    }
 
     sw.activeHazardId = null;
     let inAnyHazard = false;
@@ -2417,7 +3129,7 @@
             sw.hazardHits += 1;
             sw.stability = Math.max(0, sw.stability - 25);
 
-            if (sw.gate.holdTimer > 0.45) {
+            if (sw.gate && sw.gate.holdTimer > 0.45) {
               sw.gate.holdTimer = 0.45;
               setShadowFeedback(
                 `HAZARD: ${hazard.label} DISRUPTED GATE ECHO!`,
@@ -2438,40 +3150,46 @@
       }
 
       // 2. Evaluate shadow-keyed echo pressure plate -> opens vault resonance gate.
-      const onPlate = rectsOverlap(shadowBox, sw.plate);
-      if (onPlate) {
-        if (!sw.plate.shadowInside) {
-          sw.plate.shadowInside = true;
-          setShadowFeedback(
-            "SHADOW ACTIVATED ECHO PLATE — VAULT GATE OPEN!",
-            "success",
-            2.4
-          );
+      if (sw.plate) {
+        const onPlate = rectsOverlap(shadowBox, sw.plate);
+        if (onPlate) {
+          if (!sw.plate.shadowInside) {
+            sw.plate.shadowInside = true;
+            setShadowFeedback(
+              "SHADOW ACTIVATED ECHO PLATE — VAULT GATE OPEN!",
+              "success",
+              2.4
+            );
+          }
+          sw.plate.active = true;
+          sw.plate.charge = moveToward(sw.plate.charge, 1, dt * 6);
+          if (sw.gate) {
+            sw.gate.holdTimer = sw.plate.holdDuration;
+          }
+        } else {
+          sw.plate.shadowInside = false;
+          sw.plate.active = false;
+          sw.plate.charge = moveToward(sw.plate.charge, 0, dt * 2.5);
         }
-        sw.plate.active = true;
-        sw.plate.charge = moveToward(sw.plate.charge, 1, dt * 6);
-        sw.gate.holdTimer = SHADOW_MECHANISM_SPECS.plate.holdDuration;
-      } else {
-        sw.plate.shadowInside = false;
-        sw.plate.active = false;
-        sw.plate.charge = moveToward(sw.plate.charge, 0, dt * 2.5);
       }
 
       // 3. Evaluate vault resonance relay crystal.
-      const onRelay = rectsOverlap(shadowBox, sw.relay);
-      if (onRelay) {
-        sw.relay.shadowInside = true;
-        if (!sw.relay.activated) {
-          sw.relay.activated = true;
-          sw.relay.pulse = 1;
-          setShadowFeedback(
-            "SHADOW CHARGED VAULT RELAY — CONDUIT UNLOCKED!",
-            "success",
-            2.8
-          );
+      if (sw.relay) {
+        const onRelay = rectsOverlap(shadowBox, sw.relay);
+        if (onRelay) {
+          sw.relay.shadowInside = true;
+          if (!sw.relay.activated) {
+            sw.relay.activated = true;
+            sw.relay.pulse = 1;
+            setShadowFeedback(
+              "SHADOW CHARGED VAULT RELAY — CONDUIT UNLOCKED!",
+              "success",
+              2.8
+            );
+          }
+        } else {
+          sw.relay.shadowInside = false;
         }
-      } else {
-        sw.relay.shadowInside = false;
       }
     }
 
@@ -2485,18 +3203,20 @@
       sw.stability = Math.min(100, sw.stability + dt * 10);
     }
 
-    if (sw.relay.pulse > 0) {
+    if (sw.relay && sw.relay.pulse > 0) {
       sw.relay.pulse = Math.max(0, sw.relay.pulse - dt * 0.9);
     }
 
     // Update vault gate open/close state smoothly.
-    if (sw.gate.holdTimer > 0) {
-      sw.gate.holdTimer = Math.max(0, sw.gate.holdTimer - dt);
-      sw.gate.isOpen = true;
-      sw.gate.openProgress = moveToward(sw.gate.openProgress, 1, dt * 4.6);
-    } else {
-      sw.gate.isOpen = false;
-      sw.gate.openProgress = moveToward(sw.gate.openProgress, 0, dt * 3.4);
+    if (sw.gate) {
+      if (sw.gate.holdTimer > 0) {
+        sw.gate.holdTimer = Math.max(0, sw.gate.holdTimer - dt);
+        sw.gate.isOpen = true;
+        sw.gate.openProgress = moveToward(sw.gate.openProgress, 1, dt * 4.6);
+      } else {
+        sw.gate.isOpen = false;
+        sw.gate.openProgress = moveToward(sw.gate.openProgress, 0, dt * 3.4);
+      }
     }
   }
 
@@ -2532,9 +3252,11 @@
    * Initializes runtime platform instances so fragile glass planes can crack and shatter.
    */
   function createPlatforms() {
+    const level = getCurrentLevel();
+    const specs = level.platforms || QUARRY_PLATFORMS;
     engine.glassFragments = [];
     engine.glassSparks = [];
-    engine.platforms = QUARRY_PLATFORMS.map((spec) => ({
+    engine.platforms = specs.map((spec) => ({
       id: spec.id,
       fragile: Boolean(spec.fragile),
       x: spec.x,
@@ -2550,6 +3272,21 @@
       shatteredBy: null,
       cracks: spec.fragile ? generatePlatformCrackLines(spec) : []
     }));
+
+    const portalSpec = level.exitPortal;
+    engine.exitPortal = portalSpec
+      ? {
+          id: portalSpec.id,
+          platformId: portalSpec.platformId,
+          x: portalSpec.x,
+          y: portalSpec.y,
+          w: portalSpec.w,
+          h: portalSpec.h,
+          isOpen: false,
+          openProgress: 0,
+          nearby: false
+        }
+      : null;
   }
 
   /**
@@ -2811,6 +3548,7 @@
    * Initializes Quarry environmental puzzle objects, stages, switches, plates, lifts, and nodes.
    */
   function createEnvironmentalPuzzles() {
+    const levelPuzzles = getCurrentLevel().puzzles || ENVIRONMENTAL_PUZZLE_SPECS;
     engine.puzzles = {
       solvedCount: 0,
       allSolved: false,
@@ -2819,33 +3557,17 @@
       feedbackMessage: "",
       feedbackTone: "info",
       feedbackTimer: 0,
-      stages: [
-        {
-          id: "west-conduit",
-          title: "I. WEST CONDUIT",
-          hint: "Climb west linkage -> [E] West Switch -> Step on Lift Plate",
-          pantographId: "west-pantograph",
-          solved: false,
-          completePulse: 0
-        },
-        {
-          id: "blueprint-apex",
-          title: "II. APEX RESONANCE",
-          hint: "Trace Blueprint (T, Q/1-6, F) -> Reach Apex -> [E] Sync Node",
-          pantographId: "bridge-pantograph",
-          solved: false,
-          completePulse: 0
-        },
-        {
-          id: "east-convergence",
-          title: "III. EAST SHADOW ECHO",
-          hint: "Cross Sky-Bridge -> [E] East Switch -> Let 3s Shadow step on East Pad",
-          pantographId: "east-pantograph",
-          solved: false,
-          completePulse: 0
-        }
-      ],
-      switches: ENVIRONMENTAL_PUZZLE_SPECS.switches.map((spec) => ({
+      stages: (levelPuzzles.stages || []).map((st) => ({
+        id: st.id,
+        title: st.title,
+        hint: st.hint,
+        pantographId: st.pantographId || null,
+        reqs: st.reqs || {},
+        links: st.links || [],
+        solved: false,
+        completePulse: 0
+      })),
+      switches: (levelPuzzles.switches || []).map((spec) => ({
         id: spec.id,
         stageId: spec.stageId,
         ownerType: spec.ownerType,
@@ -2862,7 +3584,7 @@
         lockFlash: 0,
         nearby: false
       })),
-      plates: ENVIRONMENTAL_PUZZLE_SPECS.plates.map((spec) => ({
+      plates: (levelPuzzles.plates || []).map((spec) => ({
         id: spec.id,
         stageId: spec.stageId,
         ownerType: spec.ownerType,
@@ -2882,7 +3604,7 @@
         charge: 0,
         lockFlash: 0
       })),
-      nodes: ENVIRONMENTAL_PUZZLE_SPECS.nodes.map((spec) => ({
+      nodes: (levelPuzzles.nodes || []).map((spec) => ({
         id: spec.id,
         stageId: spec.stageId,
         ownerType: spec.ownerType,
@@ -2901,7 +3623,7 @@
         nearby: false,
         pulse: 0
       })),
-      movingPlatforms: ENVIRONMENTAL_PUZZLE_SPECS.movingPlatforms.map((spec) => ({
+      movingPlatforms: (levelPuzzles.movingPlatforms || []).map((spec) => ({
         id: spec.id,
         stageId: spec.stageId,
         label: spec.label,
@@ -3279,7 +4001,46 @@
   }
 
   /**
-   * Evaluates completion rules across all 3 puzzle stages, moving platforms, and pantograph boosts.
+   * Checks whether a stage's configured requirements are currently satisfied.
+   * @param {object} reqs
+   * @returns {boolean}
+   */
+  function areStageRequirementsMet(reqs) {
+    const pz = engine.puzzles;
+    if (!pz || !reqs) {
+      return false;
+    }
+    if (reqs.blueprintComplete && (!engine.blueprint || !engine.blueprint.isComplete)) {
+      return false;
+    }
+    if (reqs.switchId) {
+      const sw = findPuzzleItemById(pz.switches, reqs.switchId);
+      if (!sw || !sw.activated) {
+        return false;
+      }
+    }
+    if (reqs.plateId) {
+      const pl = findPuzzleItemById(pz.plates, reqs.plateId);
+      if (!pl || (!pl.latched && !pl.active)) {
+        return false;
+      }
+    }
+    if (reqs.nodeId) {
+      const nd = findPuzzleItemById(pz.nodes, reqs.nodeId);
+      if (!nd || !nd.activated) {
+        return false;
+      }
+    }
+    if (reqs.shadowRelay) {
+      if (!engine.shadowWorld || !engine.shadowWorld.relay || !engine.shadowWorld.relay.activated) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Evaluates completion rules across all level stages, moving platforms, exit portal, and pantographs.
    * @param {number} dt
    */
   function evaluateEnvironmentalPuzzleStages(dt) {
@@ -3288,31 +4049,11 @@
       return;
     }
 
-    const swWest = findPuzzleItemById(pz.switches, "switch-west");
-    const plateWest = findPuzzleItemById(pz.plates, "plate-center-left");
-    const stage1 = findPuzzleItemById(pz.stages, "west-conduit");
-    if (swWest && plateWest && stage1 && swWest.activated && plateWest.latched) {
-      completePuzzleStage(stage1);
-    }
-
-    const nodeApex = findPuzzleItemById(pz.nodes, "node-apex");
-    const stage2 = findPuzzleItemById(pz.stages, "blueprint-apex");
-    if (
-      engine.blueprint &&
-      engine.blueprint.isComplete &&
-      nodeApex &&
-      nodeApex.activated &&
-      stage2
-    ) {
-      completePuzzleStage(stage2);
-    }
-
-    const swEast = findPuzzleItemById(pz.switches, "switch-east");
-    const padEast = findPuzzleItemById(pz.plates, "shadow-plate-east");
-    const nodeEast = findPuzzleItemById(pz.nodes, "node-east");
-    const stage3 = findPuzzleItemById(pz.stages, "east-convergence");
-    if (swEast && padEast && nodeEast && stage3 && swEast.activated && padEast.latched && nodeEast.activated) {
-      completePuzzleStage(stage3);
+    for (let i = 0; i < pz.stages.length; i++) {
+      const stage = pz.stages[i];
+      if (!stage.solved && areStageRequirementsMet(stage.reqs)) {
+        completePuzzleStage(stage);
+      }
     }
 
     // Activate movable platforms belonging to solved stages.
@@ -3326,14 +4067,11 @@
     const bpComplete = Boolean(engine.blueprint && engine.blueprint.isComplete);
     for (let i = 0; i < engine.pantographs.length; i++) {
       const pant = engine.pantographs[i];
-      const linkedStage = pz.stages.find((s) => s.pantographId === pant.id);
-      pant.puzzleBoost = Boolean(
-        (linkedStage && linkedStage.solved) ||
-          (pant.id === "bridge-pantograph" && bpComplete)
-      );
+      const linkedStage = pz.stages.find((s) => s.pantographId === pant.id && s.solved);
+      pant.puzzleBoost = Boolean(linkedStage || bpComplete);
     }
 
-    // Count solved stages and trigger Quarry Harmonic Convergence when all 3 solve.
+    // Count solved stages and unlock Exit Portal when all level objectives solve.
     let solved = 0;
     for (let i = 0; i < pz.stages.length; i++) {
       if (pz.stages[i].solved) {
@@ -3348,10 +4086,19 @@
     if (solved === pz.stages.length && !pz.allSolved) {
       pz.allSolved = true;
       pz.convergencePulse = 1;
-      setPuzzleFeedback("ALL QUARRY PUZZLES SOLVED — HARMONIC CONVERGENCE!", "success", 4.0);
+      setPuzzleFeedback("EXIT PORTAL UNLOCKED — ENTER TO COMPLETE LEVEL!", "success", 4.0);
     }
     if (pz.convergencePulse > 0) {
       pz.convergencePulse = Math.max(0, pz.convergencePulse - dt * 0.55);
+    }
+
+    if (engine.exitPortal) {
+      engine.exitPortal.isOpen = Boolean(pz.allSolved);
+      engine.exitPortal.openProgress = moveToward(
+        engine.exitPortal.openProgress,
+        engine.exitPortal.isOpen ? 1 : 0,
+        dt * 2.5
+      );
     }
   }
 
