@@ -174,7 +174,9 @@
     SHADOW_CRACK_MULTIPLIER: 2.2,
     FRAGMENT_GRAVITY: 1180,
     FRAGMENT_MIN_LIFE: 1.15,
-    FRAGMENT_MAX_LIFE: 1.85
+    FRAGMENT_MAX_LIFE: 1.85,
+    MAX_FRAGMENTS: 48,
+    MAX_SPARKS: 64
   });
 
   const DEFAULT_CRYSTAL_FACETS = Object.freeze([
@@ -303,7 +305,7 @@
       spawn: { platformId: "l2-spawn", offsetX: 64 },
       platforms: [
         buildPlatformSpec({ id: "l2-spawn", fragile: false, x: 84, y: 540, w: 210, h: 44 }),
-        buildPlatformSpec({ id: "l2-west-loft", fragile: false, x: 150, y: 286, w: 180, h: 36 }),
+        buildPlatformSpec({ id: "l2-west-loft", fragile: false, x: 146, y: 286, w: 146, h: 36 }),
         buildPlatformSpec({ id: "l2-center-dock", fragile: false, x: 374, y: 540, w: 220, h: 42 }),
         buildPlatformSpec({ id: "l2-apex-forge", fragile: false, x: 546, y: 230, w: 200, h: 36 }),
         buildPlatformSpec({ id: "l2-east-dock", fragile: false, x: 950, y: 440, w: 240, h: 44 })
@@ -316,14 +318,14 @@
       pantographs: [
         {
           id: "l2-panto-west",
-          anchorA: { x: 240, y: 540 },
-          anchorB: { x: 188, y: 540 },
+          anchorA: { x: 256, y: 540 },
+          anchorB: { x: 204, y: 540 },
           length1: 124,
           length2: 120,
           bendSign: -1,
-          restOffset: { x: -12, y: -168 },
-          activeOffset: { x: 8, y: -186 },
-          sweepAmp: { x: 12, y: 10 },
+          restOffset: { x: 46, y: -168 },
+          activeOffset: { x: 66, y: -188 },
+          sweepAmp: { x: 10, y: 10 },
           sweepSpeed: 1.1,
           proximityRadius: 210,
           phase: 0.3
@@ -653,7 +655,7 @@
       spawn: { platformId: "l4-spawn", offsetX: 84 },
       platforms: [
         buildPlatformSpec({ id: "l4-spawn", fragile: false, x: 80, y: 520, w: 210, h: 44 }),
-        buildPlatformSpec({ id: "l4-glass-west", fragile: true, x: 136, y: 296, w: 186, h: 36 }),
+        buildPlatformSpec({ id: "l4-glass-west", fragile: true, x: 136, y: 296, w: 148, h: 36 }),
         buildPlatformSpec({ id: "l4-solid-mid", fragile: false, x: 374, y: 540, w: 192, h: 42 }),
         buildPlatformSpec({ id: "l4-glass-mid", fragile: true, x: 546, y: 404, w: 190, h: 36 }),
         buildPlatformSpec({ id: "l4-apex", fragile: false, x: 556, y: 212, w: 176, h: 36 }),
@@ -668,14 +670,14 @@
       pantographs: [
         {
           id: "l4-panto-west",
-          anchorA: { x: 244, y: 520 },
-          anchorB: { x: 194, y: 520 },
+          anchorA: { x: 256, y: 520 },
+          anchorB: { x: 206, y: 520 },
           length1: 122,
           length2: 118,
           bendSign: -1,
-          restOffset: { x: -16, y: -158 },
-          activeOffset: { x: 8, y: -182 },
-          sweepAmp: { x: 14, y: 11 },
+          restOffset: { x: 44, y: -158 },
+          activeOffset: { x: 60, y: -184 },
+          sweepAmp: { x: 12, y: 11 },
           sweepSpeed: 1.2,
           proximityRadius: 210,
           phase: 0.4
@@ -901,12 +903,12 @@
           h: 46,
           underJags: [0.22, 0.52, 0.78]
         }),
-        buildPlatformSpec({ id: "west-upper", fragile: true, x: 132, y: 282, w: 192, h: 38 }),
+        buildPlatformSpec({ id: "west-upper", fragile: true, x: 132, y: 282, w: 146, h: 38 }),
         buildPlatformSpec({ id: "center-low-left", fragile: false, x: 374, y: 554, w: 186, h: 42 }),
         buildPlatformSpec({ id: "center-bridge", fragile: true, x: 526, y: 424, w: 228, h: 40 }),
         buildPlatformSpec({ id: "center-apex", fragile: false, x: 534, y: 204, w: 212, h: 36 }),
         buildPlatformSpec({ id: "center-low-right", fragile: false, x: 720, y: 554, w: 186, h: 42 }),
-        buildPlatformSpec({ id: "east-upper", fragile: true, x: 956, y: 282, w: 192, h: 38 }),
+        buildPlatformSpec({ id: "east-upper", fragile: true, x: 1002, y: 282, w: 146, h: 38 }),
         buildPlatformSpec({
           id: "east-shelf",
           fragile: false,
@@ -930,9 +932,9 @@
           length1: 124,
           length2: 120,
           bendSign: -1,
-          restOffset: { x: -16, y: -158 },
-          activeOffset: { x: 10, y: -182 },
-          sweepAmp: { x: 14, y: 12 },
+          restOffset: { x: 34, y: -158 },
+          activeOffset: { x: 46, y: -184 },
+          sweepAmp: { x: 12, y: 12 },
           sweepSpeed: 1.15,
           proximityRadius: 210,
           phase: 0.3
@@ -958,9 +960,9 @@
           length1: 124,
           length2: 120,
           bendSign: 1,
-          restOffset: { x: 16, y: -158 },
-          activeOffset: { x: -10, y: -182 },
-          sweepAmp: { x: 14, y: 12 },
+          restOffset: { x: -34, y: -158 },
+          activeOffset: { x: -46, y: -184 },
+          sweepAmp: { x: 12, y: 12 },
           sweepSpeed: 1.15,
           proximityRadius: 210,
           phase: 3.7
@@ -1209,6 +1211,8 @@
     hud: null,
     vfx: null,
     vfxQuality: VFX_QUALITY.HIGH,
+    renderCache: null,
+    initialized: false,
     audioCtx: null,
     audio: {
       ctx: null,
@@ -1638,6 +1642,7 @@
     window.addEventListener("keyup", (event) => handleKeyEvent(event, false));
     window.addEventListener("pointerdown", unlockAudio);
     window.addEventListener("blur", resetInputState);
+    window.addEventListener("resize", resizeCanvas);
     setupOverlayListeners();
   }
 
@@ -3466,10 +3471,11 @@
       : null;
 
     engine.glints = [];
-    for (let i = 0; i < CONFIG.GLINT_COUNT && specs.length > 0; i++) {
-      const platform = specs[i % specs.length];
+    for (let i = 0; i < CONFIG.GLINT_COUNT && engine.platforms.length > 0; i++) {
+      const platform = engine.platforms[i % engine.platforms.length];
       engine.glints.push({
         platformId: platform.id,
+        hostPlatform: platform,
         x: platform.x + 14 + Math.random() * Math.max(10, platform.w - 28),
         y: platform.y + 1,
         phase: Math.random() * Math.PI * 2,
@@ -3570,6 +3576,12 @@
 
     createGlassFragments(platform);
     createGlassSparks(platform);
+    if (engine.glassFragments.length > GLASS_CONFIG.MAX_FRAGMENTS) {
+      engine.glassFragments.splice(0, engine.glassFragments.length - GLASS_CONFIG.MAX_FRAGMENTS);
+    }
+    if (engine.glassSparks.length > GLASS_CONFIG.MAX_SPARKS) {
+      engine.glassSparks.splice(0, engine.glassSparks.length - GLASS_CONFIG.MAX_SPARKS);
+    }
     spawnVfxRing(platform.x + platform.w * 0.5, platform.y + platform.h * 0.5, 58, "cyan");
     playGlassShatterSound();
 
@@ -3937,25 +3949,29 @@
 
     const px = player.x;
     const py = player.y - player.colliderHeight * 0.48;
-    const maxDist = ENVIRONMENTAL_PUZZLE_SPECS.INTERACT_RADIUS;
+    const maxDistSq = ENVIRONMENTAL_PUZZLE_SPECS.INTERACT_RADIUS * ENVIRONMENTAL_PUZZLE_SPECS.INTERACT_RADIUS;
     let best = null;
-    let bestDist = Infinity;
+    let bestDistSq = maxDistSq;
 
-    const candidates = pz.switches.concat(pz.nodes);
-    for (let i = 0; i < candidates.length; i++) {
-      const item = candidates[i];
-      item.nearby = false;
-      if (item.ownerType !== "player" || item.activated) {
-        continue;
-      }
-      const cx = item.x + item.w * 0.5;
-      const cy = item.y + item.h * 0.5;
-      const dist = Math.hypot(px - cx, py - cy);
-      if (dist <= maxDist && dist < bestDist) {
-        best = item;
-        bestDist = dist;
+    function scanInteractables(list) {
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        item.nearby = false;
+        if (item.ownerType !== "player" || item.activated) {
+          continue;
+        }
+        const dx = px - (item.x + item.w * 0.5);
+        const dy = py - (item.y + item.h * 0.5);
+        const distSq = dx * dx + dy * dy;
+        if (distSq <= bestDistSq) {
+          best = item;
+          bestDistSq = distSq;
+        }
       }
     }
+
+    scanInteractables(pz.switches);
+    scanInteractables(pz.nodes);
 
     if (best) {
       best.nearby = true;
@@ -4239,8 +4255,17 @@
     const bpComplete = Boolean(engine.blueprint && engine.blueprint.isComplete);
     for (let i = 0; i < engine.pantographs.length; i++) {
       const pant = engine.pantographs[i];
-      const linkedStage = pz.stages.find((s) => s.pantographId === pant.id && s.solved);
-      pant.puzzleBoost = Boolean(linkedStage || bpComplete);
+      let boosted = bpComplete;
+      if (!boosted) {
+        for (let s = 0; s < pz.stages.length; s++) {
+          const st = pz.stages[s];
+          if (st.solved && st.pantographId === pant.id) {
+            boosted = true;
+            break;
+          }
+        }
+      }
+      pant.puzzleBoost = boosted;
     }
 
     // Count solved stages and unlock Exit Portal when all level objectives solve.
@@ -5932,6 +5957,9 @@
    * Initializes canvas, saved progression, listeners, initial state, and starts the single main loop.
    */
   function init() {
+    if (engine.initialized) {
+      return;
+    }
     engine.canvas = document.getElementById("game-canvas");
     if (!engine.canvas) {
       return;
@@ -5942,6 +5970,7 @@
       return;
     }
 
+    engine.initialized = true;
     loadProgress();
     loadAudioSettings();
     engine.currentLevelNumber = 1;
@@ -5957,11 +5986,13 @@
     createHudState();
     createVfxSystem();
     setupInputListeners();
-    window.addEventListener("resize", resizeCanvas);
 
     setState(GAME_STATES.MENU);
     syncAudioSettingsUi();
     engine.lastTimestamp = performance.now();
+    if (engine.rafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(engine.rafId);
+    }
     engine.rafId = requestAnimationFrame(gameLoop);
   }
 
@@ -6060,18 +6091,125 @@
    * @param {number} width
    * @param {number} height
    */
-  function renderSkyAndGlow(ctx, width, height) {
+  /**
+   * Caches viewport- and level-dependent static Canvas gradients to eliminate per-frame allocations.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} width
+   * @param {number} height
+   * @returns {object}
+   */
+  function ensureRenderCache(ctx, width, height) {
+    const levelNumber = engine.currentLevelNumber;
+    const cache = engine.renderCache;
+    if (
+      cache &&
+      cache.ctx === ctx &&
+      cache.width === width &&
+      cache.height === height &&
+      cache.levelNumber === levelNumber
+    ) {
+      return cache;
+    }
+
+    const levelTheme = getCurrentLevel().theme || {};
+    const mistRgb = levelTheme.mistColor || "46, 168, 224";
+
     const skyGradient = ctx.createLinearGradient(0, 0, 0, height);
     skyGradient.addColorStop(0, PALETTE.skyTop);
     skyGradient.addColorStop(0.55, PALETTE.skyMid);
     skyGradient.addColorStop(1, PALETTE.skyHorizon);
-    ctx.fillStyle = skyGradient;
+
+    const upperMist = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.14,
+      10,
+      width * 0.5,
+      height * 0.2,
+      Math.max(width, height) * 0.55
+    );
+    upperMist.addColorStop(0, `rgba(${mistRgb}, 0.075)`);
+    upperMist.addColorStop(1, "rgba(10, 12, 20, 0)");
+
+    const farGrad = ctx.createLinearGradient(0, height * 0.26, 0, height * 0.9);
+    farGrad.addColorStop(0, "#121320");
+    farGrad.addColorStop(0.65, PALETTE.farMountain);
+    farGrad.addColorStop(1, "#1e1112");
+
+    const midGrad = ctx.createLinearGradient(0, height * 0.5, 0, height);
+    midGrad.addColorStop(0, "#151420");
+    midGrad.addColorStop(0.7, "#110e15");
+    midGrad.addColorStop(1, "#26120e");
+
+    const rays = [
+      { xTop: 0.22, widthTop: 0.06, skew: 0.14, alpha: 0.035 },
+      { xTop: 0.52, widthTop: 0.09, skew: 0.1, alpha: 0.045 },
+      { xTop: 0.78, widthTop: 0.05, skew: -0.1, alpha: 0.03 }
+    ];
+    const rayGrads = [];
+    for (let i = 0; i < rays.length; i++) {
+      const ray = rays[i];
+      const topX = width * ray.xTop;
+      const botX = topX + width * ray.skew;
+      const g = ctx.createLinearGradient(topX, 0, botX, height * 0.8);
+      g.addColorStop(0, `rgba(92, 214, 255, ${ray.alpha})`);
+      g.addColorStop(0.7, `rgba(56, 178, 224, ${ray.alpha * 0.35})`);
+      g.addColorStop(1, "rgba(0, 0, 0, 0)");
+      rayGrads.push(g);
+    }
+
+    const pillarSpecs = [
+      { x: 170, w: 68, top: 280 },
+      { x: 422, w: 58, top: 470 },
+      { x: 802, w: 58, top: 470 },
+      { x: 1042, w: 68, top: 280 }
+    ];
+    const pillarGrads = [];
+    for (let i = 0; i < pillarSpecs.length; i++) {
+      const p = pillarSpecs[i];
+      const pg = ctx.createLinearGradient(p.x, p.top, p.x, 680);
+      pg.addColorStop(0, "#14131d");
+      pg.addColorStop(0.75, "#0d0c14");
+      pg.addColorStop(1, "#24110c");
+      pillarGrads.push(pg);
+    }
+
+    const vignetteGrad = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.5,
+      Math.min(width, height) * 0.28,
+      width * 0.5,
+      height * 0.5,
+      Math.max(width, height) * 0.78
+    );
+    vignetteGrad.addColorStop(0, "rgba(0, 0, 0, 0)");
+    vignetteGrad.addColorStop(1, "rgba(4, 4, 8, 0.68)");
+
+    engine.renderCache = {
+      ctx,
+      width,
+      height,
+      levelNumber,
+      skyGradient,
+      upperMist,
+      farGrad,
+      midGrad,
+      rays,
+      rayGrads,
+      pillarSpecs,
+      pillarGrads,
+      vignetteGrad
+    };
+    return engine.renderCache;
+  }
+
+  function renderSkyAndGlow(ctx, width, height) {
+    const cache = ensureRenderCache(ctx, width, height);
+    ctx.fillStyle = cache.skyGradient;
     ctx.fillRect(0, 0, width, height);
 
     const levelTheme = getCurrentLevel().theme || {};
     const glowRgb = levelTheme.lavaGlow || "255, 118, 36";
     const midRgb = levelTheme.lavaMid || "214, 62, 18";
-    const mistRgb = levelTheme.mistColor || "46, 168, 224";
     const pulse = 0.88 + Math.sin(engine.totalTime * 1.25) * 0.12;
     const lavaGlow = ctx.createRadialGradient(
       width * 0.5,
@@ -6087,18 +6225,7 @@
     ctx.fillStyle = lavaGlow;
     ctx.fillRect(0, 0, width, height);
 
-    // Subtle cool cyan cavern haze near the upper quarry vault.
-    const upperMist = ctx.createRadialGradient(
-      width * 0.5,
-      height * 0.14,
-      10,
-      width * 0.5,
-      height * 0.2,
-      Math.max(width, height) * 0.55
-    );
-    upperMist.addColorStop(0, `rgba(${mistRgb}, 0.075)`);
-    upperMist.addColorStop(1, "rgba(10, 12, 20, 0)");
-    ctx.fillStyle = upperMist;
+    ctx.fillStyle = cache.upperMist;
     ctx.fillRect(0, 0, width, height);
   }
 
@@ -6109,6 +6236,7 @@
    * @param {number} height
    */
   function renderMountains(ctx, width, height) {
+    const cache = ensureRenderCache(ctx, width, height);
     const playerOffset = engine.player ? engine.player.x - CONFIG.WORLD_WIDTH * 0.5 : 0;
     const parallaxFactor = engine.vfxQuality === VFX_QUALITY.MINIMAL ? 0 : 1;
     const farShift = -playerOffset * 0.018 * parallaxFactor;
@@ -6120,11 +6248,7 @@
       [0.96, 0.48], [1.08, 0.42]
     ];
 
-    const farGrad = ctx.createLinearGradient(0, height * 0.26, 0, height * 0.9);
-    farGrad.addColorStop(0, "#121320");
-    farGrad.addColorStop(0.65, PALETTE.farMountain);
-    farGrad.addColorStop(1, "#1e1112");
-    ctx.fillStyle = farGrad;
+    ctx.fillStyle = cache.farGrad;
 
     ctx.beginPath();
     ctx.moveTo(-80, height);
@@ -6156,11 +6280,7 @@
       [0.94, 0.61], [1.08, 0.56]
     ];
 
-    const midGrad = ctx.createLinearGradient(0, height * 0.5, 0, height);
-    midGrad.addColorStop(0, "#151420");
-    midGrad.addColorStop(0.7, "#110e15");
-    midGrad.addColorStop(1, "#26120e");
-    ctx.fillStyle = midGrad;
+    ctx.fillStyle = cache.midGrad;
 
     ctx.beginPath();
     ctx.moveTo(-80, height);
@@ -6179,26 +6299,16 @@
    * @param {number} height
    */
   function renderCavernRays(ctx, width, height) {
+    const cache = ensureRenderCache(ctx, width, height);
     ctx.save();
-    const rays = [
-      { xTop: 0.22, widthTop: 0.06, skew: 0.14, alpha: 0.035 },
-      { xTop: 0.52, widthTop: 0.09, skew: 0.1, alpha: 0.045 },
-      { xTop: 0.78, widthTop: 0.05, skew: -0.1, alpha: 0.03 }
-    ];
-
-    for (let i = 0; i < rays.length; i++) {
-      const ray = rays[i];
+    for (let i = 0; i < cache.rays.length; i++) {
+      const ray = cache.rays[i];
       const topX = width * ray.xTop;
       const topW = width * ray.widthTop;
       const botX = topX + width * ray.skew;
       const botW = topW * 2.2;
 
-      const grad = ctx.createLinearGradient(topX, 0, botX, height * 0.8);
-      grad.addColorStop(0, `rgba(92, 214, 255, ${ray.alpha})`);
-      grad.addColorStop(0.7, `rgba(56, 178, 224, ${ray.alpha * 0.35})`);
-      grad.addColorStop(1, "rgba(0, 0, 0, 0)");
-
-      ctx.fillStyle = grad;
+      ctx.fillStyle = cache.rayGrads[i];
       ctx.beginPath();
       ctx.moveTo(topX, 0);
       ctx.lineTo(topX + topW, 0);
@@ -6245,20 +6355,19 @@
     ctx.fill();
 
     // Subtle interior quarry basalt pillars behind platforms for puzzle-platformer depth.
-    const pillars = [
-      { x: 170, w: 68, top: 280 },
-      { x: 422, w: 58, top: 470 },
-      { x: 802, w: 58, top: 470 },
-      { x: 1042, w: 68, top: 280 }
-    ];
+    const cache = engine.renderCache;
+    const pillars = cache
+      ? cache.pillarSpecs
+      : [
+          { x: 170, w: 68, top: 280 },
+          { x: 422, w: 58, top: 470 },
+          { x: 802, w: 58, top: 470 },
+          { x: 1042, w: 68, top: 280 }
+        ];
 
     for (let i = 0; i < pillars.length; i++) {
       const p = pillars[i];
-      const grad = ctx.createLinearGradient(p.x, p.top, p.x, 680);
-      grad.addColorStop(0, "#14131d");
-      grad.addColorStop(0.75, "#0d0c14");
-      grad.addColorStop(1, "#24110c");
-      ctx.fillStyle = grad;
+      ctx.fillStyle = cache ? cache.pillarGrads[i] : "#111018";
       ctx.fillRect(p.x, p.top, p.w, 680 - p.top);
 
       ctx.strokeStyle = "rgba(68, 200, 240, 0.1)";
@@ -6757,7 +6866,7 @@
     // Periodic star-like glints on intact obsidian platform top edges.
     for (let i = 0; i < engine.glints.length; i++) {
       const glint = engine.glints[i];
-      const host = engine.platforms.find((p) => p.id === glint.platformId);
+      const host = glint.hostPlatform;
       if (host && host.state === "shattered") {
         continue;
       }
@@ -7810,17 +7919,8 @@
    * @param {number} height
    */
   function renderVignette(ctx, width, height) {
-    const vignette = ctx.createRadialGradient(
-      width * 0.5,
-      height * 0.5,
-      Math.min(width, height) * 0.28,
-      width * 0.5,
-      height * 0.5,
-      Math.max(width, height) * 0.78
-    );
-    vignette.addColorStop(0, "rgba(0, 0, 0, 0)");
-    vignette.addColorStop(1, "rgba(4, 4, 8, 0.68)");
-    ctx.fillStyle = vignette;
+    const cache = ensureRenderCache(ctx, width, height);
+    ctx.fillStyle = cache.vignetteGrad;
     ctx.fillRect(0, 0, width, height);
   }
 
@@ -9475,10 +9575,26 @@
     const isInteractive = opts.interactive === true;
     const isMini = opts.isMini === true;
     const pulse = 0.8 + 0.2 * Math.sin(engine.totalTime * 2.4);
-    const points = blueprint.nodes.map((node) => ({
-      ...node,
-      ...projectBlueprintPoint(node, plotRect)
-    }));
+    if (!blueprint._projPoints || blueprint._projPoints.length !== blueprint.nodes.length) {
+      blueprint._projPoints = new Array(blueprint.nodes.length);
+      for (let i = 0; i < blueprint.nodes.length; i++) {
+        blueprint._projPoints[i] = { id: blueprint.nodes[i].id, kind: blueprint.nodes[i].kind, x: 0, y: 0 };
+      }
+    }
+    const points = blueprint._projPoints;
+    const minX = plotRect.x + plotRect.w * 0.08;
+    const maxX = plotRect.x + plotRect.w * 0.92;
+    const minY = plotRect.y + plotRect.h * 0.1;
+    const maxY = plotRect.y + plotRect.h * 0.9;
+    const spanX = maxX - minX;
+    const spanY = maxY - minY;
+    for (let i = 0; i < blueprint.nodes.length; i++) {
+      const node = blueprint.nodes[i];
+      points[i].id = node.id;
+      points[i].kind = node.kind;
+      points[i].x = minX + node.nx * spanX;
+      points[i].y = minY + node.ny * spanY;
+    }
 
     ctx.save();
 
