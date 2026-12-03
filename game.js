@@ -15,6 +15,16 @@
 
   const PROGRESS_STORAGE_KEY = "obsidian_pantograph_progress_v1";
 
+  const VFX_QUALITY = Object.freeze({
+    HIGH: "high",
+    REDUCED: "reduced",
+    MINIMAL: "minimal"
+  });
+
+  const VFX_LIMITS = Object.freeze({
+    MAX_POOL_SIZE: 96
+  });
+
   const CONFIG = Object.freeze({
     MAX_DELTA_TIME: 0.1,
     MAX_DPR: 2,
@@ -1195,6 +1205,8 @@
     puzzles: null,
     exitPortal: null,
     hud: null,
+    vfx: null,
+    vfxQuality: VFX_QUALITY.HIGH,
     audioCtx: null,
     ui: null,
     listenersRegistered: false,
@@ -1532,6 +1544,13 @@
       return;
     }
 
+    if (code === "KeyV" || key === "v") {
+      if (isDown && !event.repeat) {
+        toggleVfxQuality();
+      }
+      return;
+    }
+
     if (isDown && !event.repeat && key >= "1" && key <= "6") {
       engine.input.directNodeIndex = Number(key) - 1;
       return;
@@ -1794,6 +1813,18 @@
       player.vy = PLAYER_PHYSICS.JUMP_VELOCITY;
       player.onGround = false;
       player.standingPlatformId = null;
+      spawnVfxBurst(player.x, player.y - 2, 5, {
+        kind: "dust",
+        color: "dust",
+        speedMin: 26,
+        speedMax: 78,
+        gravity: 120,
+        sizeMin: 2.2,
+        sizeMax: 4.2,
+        lifeMin: 0.28,
+        lifeMax: 0.45,
+        upwardBias: 24
+      });
     }
     engine.input.jumpBuffered = false;
 
@@ -2001,6 +2032,17 @@
     const seg = pantograph.climbSegments[target.segmentIndex];
     player.anim.climbTilt = getSegmentTilt(seg.a, seg.b);
     syncPlayerToClimbArm(player, pantograph);
+    spawnVfxBurst(target.point.x, target.point.y, 7, {
+      kind: "spark",
+      color: "cyan",
+      speedMin: 40,
+      speedMax: 115,
+      gravity: 160,
+      sizeMin: 1.5,
+      sizeMax: 2.8,
+      lifeMin: 0.22,
+      lifeMax: 0.4
+    });
   }
 
   /**
@@ -2237,12 +2279,30 @@
     }
 
     const moveDir = (engine.input.right ? 1 : 0) - (engine.input.left ? 1 : 0);
+    const wasOnGround = player.onGround;
+    const preLandVy = player.vy;
 
     applyHorizontalMovement(player, moveDir, dt);
     resolveHorizontalCollisions(player, player.prevX, colliders);
 
     applyVerticalMovement(player, dt);
     resolveVerticalCollisions(player, player.prevY, colliders);
+
+    if (!wasOnGround && player.onGround && preLandVy > 95) {
+      const impactScale = Math.min(1.5, preLandVy / 480);
+      spawnVfxBurst(player.x, player.y - 2, Math.round(5 + impactScale * 3), {
+        kind: "dust",
+        color: "dust",
+        speedMin: 30 * impactScale,
+        speedMax: 95 * impactScale,
+        gravity: 90,
+        sizeMin: 2.4,
+        sizeMax: 4.6,
+        lifeMin: 0.28,
+        lifeMax: 0.48,
+        upwardBias: 18
+      });
+    }
 
     player.nearbyClimbTarget = findNearestClimbTarget(player);
     player.shadowY = findGroundSurfaceBelow(player, colliders);
@@ -2661,12 +2721,34 @@
     bp.completedCount += 1;
     bp.errorFeedback = null;
 
+    // Emit glowing blueprint spark + ring on traced world point.
+    const slateRect = getWorldBlueprintRect();
+    const tracePt = projectBlueprintPoint(toNode, {
+      x: slateRect.x + 8,
+      y: slateRect.y + 22,
+      w: slateRect.w - 16,
+      h: slateRect.h - 40
+    });
+    spawnVfxBurst(tracePt.x, tracePt.y, 7, {
+      kind: "spark",
+      color: "cyan",
+      speedMin: 36,
+      speedMax: 110,
+      gravity: 40,
+      sizeMin: 1.5,
+      sizeMax: 2.8,
+      lifeMin: 0.25,
+      lifeMax: 0.48
+    });
+    spawnVfxRing(tracePt.x, tracePt.y, 26, "cyan");
+
     if (bp.completedCount >= bp.primarySegments.length) {
       bp.isComplete = true;
       bp.completionPulse = 1;
       bp.selectedNodeIndex = null;
       bp.statusMessage = `BLUEPRINT TRACED (1:${bp.scaleFactor} COMPLETE)`;
       bp.statusTimer = 3.0;
+      spawnVfxRing(slateRect.x + slateRect.w * 0.5, slateRect.y + slateRect.h * 0.5, 118, "cyan");
       return { accepted: true, reason: "completed" };
     }
 
@@ -3432,6 +3514,7 @@
 
     createGlassFragments(platform);
     createGlassSparks(platform);
+    spawnVfxRing(platform.x + platform.w * 0.5, platform.y + platform.h * 0.5, 58, "cyan");
     playGlassShatterSound();
 
     if (source === "shadow") {
@@ -3763,6 +3846,20 @@
     if (typeof item.pulse === "number") {
       item.pulse = 1;
     }
+    const cx = item.x + item.w * 0.5;
+    const cy = item.y + item.h * 0.5;
+    spawnVfxBurst(cx, cy, 10, {
+      kind: "spark",
+      color: source === "shadow" ? "purple" : "cyan",
+      speedMin: 48,
+      speedMax: 135,
+      gravity: 110,
+      sizeMin: 1.8,
+      sizeMax: 3.1,
+      lifeMin: 0.28,
+      lifeMax: 0.55
+    });
+    spawnVfxRing(cx, cy, 34, source === "shadow" ? "purple" : "cyan");
     setPuzzleFeedback(`${item.label} ACTIVATED!`, "success", 2.2);
     return true;
   }
@@ -4151,6 +4248,262 @@
       node.lockFlash = Math.max(0, node.lockFlash - dt * 1.8);
       node.pulse = Math.max(0, node.pulse - dt * 0.9);
     }
+  }
+
+  // ============================================================================
+  // PHASE 17: POOLED ADVANCED VISUAL EFFECTS SYSTEM
+  // ============================================================================
+
+  /**
+   * Pre-allocates a fixed-size reusable particle pool so bursts never allocate per frame.
+   */
+  function createVfxSystem() {
+    const pool = new Array(VFX_LIMITS.MAX_POOL_SIZE);
+    for (let i = 0; i < VFX_LIMITS.MAX_POOL_SIZE; i++) {
+      pool[i] = {
+        active: false,
+        kind: "dust",
+        color: "cyan",
+        x: 0,
+        y: 0,
+        vx: 0,
+        vy: 0,
+        gravity: 0,
+        size: 2,
+        maxRadius: 24,
+        life: 0,
+        maxLife: 0.4
+      };
+    }
+
+    engine.vfx = {
+      pool,
+      cursor: 0,
+      activeCount: 0,
+      ambientStatusTimer: 0
+    };
+  }
+
+  /**
+   * Returns particle density multiplier for the active VFX quality mode.
+   * @returns {number}
+   */
+  function getVfxDensityScale() {
+    if (engine.vfxQuality === VFX_QUALITY.MINIMAL) {
+      return 0;
+    }
+    if (engine.vfxQuality === VFX_QUALITY.REDUCED) {
+      return 0.5;
+    }
+    return 1;
+  }
+
+  /**
+   * Sets visual effects quality ("high", "reduced", or "minimal") for hardware scaling.
+   * @param {string} mode
+   */
+  function setVfxQuality(mode) {
+    if (mode !== VFX_QUALITY.HIGH && mode !== VFX_QUALITY.REDUCED && mode !== VFX_QUALITY.MINIMAL) {
+      return;
+    }
+    engine.vfxQuality = mode;
+    if (mode === VFX_QUALITY.MINIMAL && engine.vfx) {
+      for (let i = 0; i < engine.vfx.pool.length; i++) {
+        engine.vfx.pool[i].active = false;
+      }
+      engine.vfx.activeCount = 0;
+    }
+    setPuzzleFeedback(`VISUAL EFFECTS: ${mode.toUpperCase()}  [V]`, "info", 1.8);
+  }
+
+  /**
+   * Cycles VFX quality mode cleanly via keyboard [V] or API.
+   * @returns {string}
+   */
+  function toggleVfxQuality() {
+    const next =
+      engine.vfxQuality === VFX_QUALITY.HIGH
+        ? VFX_QUALITY.REDUCED
+        : engine.vfxQuality === VFX_QUALITY.REDUCED
+          ? VFX_QUALITY.MINIMAL
+          : VFX_QUALITY.HIGH;
+    setVfxQuality(next);
+    return next;
+  }
+
+  /**
+   * Allocates a slot from the pre-allocated VFX pool without creating garbage objects.
+   * @param {object} spec
+   */
+  function spawnVfxParticle(spec) {
+    const vfx = engine.vfx;
+    if (!vfx || getVfxDensityScale() === 0) {
+      return;
+    }
+
+    let slot = null;
+    for (let attempt = 0; attempt < vfx.pool.length; attempt++) {
+      const idx = (vfx.cursor + attempt) % vfx.pool.length;
+      if (!vfx.pool[idx].active) {
+        slot = vfx.pool[idx];
+        vfx.cursor = (idx + 1) % vfx.pool.length;
+        break;
+      }
+    }
+    if (!slot) {
+      slot = vfx.pool[vfx.cursor];
+      vfx.cursor = (vfx.cursor + 1) % vfx.pool.length;
+    }
+
+    slot.active = true;
+    slot.kind = spec.kind || "spark";
+    slot.color = spec.color || "cyan";
+    slot.x = spec.x;
+    slot.y = spec.y;
+    slot.vx = spec.vx || 0;
+    slot.vy = spec.vy || 0;
+    slot.gravity = spec.gravity || 0;
+    slot.size = spec.size || 2;
+    slot.maxRadius = spec.maxRadius || 24;
+    slot.life = 0;
+    slot.maxLife = spec.maxLife || 0.4;
+  }
+
+  /**
+   * Spawns a lightweight burst of dust or spark particles scaled by VFX quality.
+   * @param {number} x
+   * @param {number} y
+   * @param {number} count
+   * @param {object} opts
+   */
+  function spawnVfxBurst(x, y, count, opts) {
+    const density = getVfxDensityScale();
+    if (density === 0) {
+      return;
+    }
+    const n = Math.max(1, Math.round(count * density));
+    const speedMin = opts.speedMin || 28;
+    const speedMax = opts.speedMax || 96;
+    const upwardBias = opts.upwardBias || 0;
+
+    for (let i = 0; i < n; i++) {
+      const angle = opts.kind === "dust"
+        ? -Math.PI * (0.15 + Math.random() * 0.7)
+        : Math.random() * Math.PI * 2;
+      const speed = speedMin + Math.random() * (speedMax - speedMin);
+      spawnVfxParticle({
+        kind: opts.kind || "spark",
+        color: opts.color || "cyan",
+        x: x + (Math.random() - 0.5) * 8,
+        y: y + (Math.random() - 0.5) * 4,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - upwardBias,
+        gravity: opts.gravity || 0,
+        size: (opts.sizeMin || 1.6) + Math.random() * ((opts.sizeMax || 3) - (opts.sizeMin || 1.6)),
+        life: 0,
+        maxLife: (opts.lifeMin || 0.24) + Math.random() * ((opts.lifeMax || 0.48) - (opts.lifeMin || 0.24))
+      });
+    }
+  }
+
+  /**
+   * Spawns an expanding glowing shock/completion ring at world coordinates (x, y).
+   * @param {number} x
+   * @param {number} y
+   * @param {number} maxRadius
+   * @param {"cyan"|"purple"|"orange"} color
+   */
+  function spawnVfxRing(x, y, maxRadius, color) {
+    spawnVfxParticle({
+      kind: "ring",
+      color: color || "cyan",
+      x,
+      y,
+      maxRadius: maxRadius || 32,
+      maxLife: 0.42
+    });
+  }
+
+  /**
+   * Advances all active pooled VFX particles and retires expired slots cleanly.
+   * @param {number} dt
+   */
+  function updateVfxSystem(dt) {
+    const vfx = engine.vfx;
+    if (!vfx) {
+      return;
+    }
+
+    let count = 0;
+    for (let i = 0; i < vfx.pool.length; i++) {
+      const p = vfx.pool[i];
+      if (!p.active) {
+        continue;
+      }
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        p.active = false;
+        continue;
+      }
+      p.vy += p.gravity * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      count++;
+    }
+    vfx.activeCount = count;
+  }
+
+  /**
+   * Renders active pooled dust, spark, and expanding halo ring effects in world space.
+   * @param {CanvasRenderingContext2D} ctx
+   */
+  function renderVfxSystem(ctx) {
+    const vfx = engine.vfx;
+    if (!vfx || vfx.activeCount === 0) {
+      return;
+    }
+
+    ctx.save();
+    for (let i = 0; i < vfx.pool.length; i++) {
+      const p = vfx.pool[i];
+      if (!p.active) {
+        continue;
+      }
+
+      const t = p.life / p.maxLife;
+      const alpha = Math.max(0, 1 - t);
+
+      if (p.kind === "ring") {
+        const radius = Math.max(2, p.maxRadius * t);
+        ctx.strokeStyle =
+          p.color === "purple"
+            ? `rgba(186, 122, 255, ${0.72 * alpha})`
+            : p.color === "orange"
+              ? `rgba(255, 146, 68, ${0.72 * alpha})`
+              : `rgba(116, 246, 255, ${0.76 * alpha})`;
+        ctx.lineWidth = 2.4 * alpha + 0.6;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (p.kind === "dust") {
+        const r = p.size * (0.75 + t * 0.65);
+        ctx.fillStyle = `rgba(188, 214, 232, ${0.42 * alpha})`;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle =
+          p.color === "purple"
+            ? `rgba(196, 138, 255, ${0.9 * alpha})`
+            : p.color === "orange"
+              ? `rgba(255, 166, 78, ${0.9 * alpha})`
+              : `rgba(138, 246, 255, ${0.92 * alpha})`;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, Math.max(0.6, p.size * alpha), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
   }
 
   // ============================================================================
@@ -4566,6 +4919,7 @@
     createShadowInteractions();
     createEnvironmentalPuzzles();
     createHudState();
+    createVfxSystem();
     resetInputState();
   }
 
@@ -4785,6 +5139,7 @@
     createShadowInteractions();
     createEnvironmentalPuzzles();
     createHudState();
+    createVfxSystem();
     setupInputListeners();
     window.addEventListener("resize", resizeCanvas);
 
@@ -4876,6 +5231,7 @@
     updateGlassSystem(dt);
     updateBlueprint(dt);
     updateEnvironmentalPuzzles(dt);
+    updateVfxSystem(dt);
     updateHud(dt);
     evaluateGameOutcome();
   }
@@ -4894,6 +5250,10 @@
     ctx.fillStyle = skyGradient;
     ctx.fillRect(0, 0, width, height);
 
+    const levelTheme = getCurrentLevel().theme || {};
+    const glowRgb = levelTheme.lavaGlow || "255, 118, 36";
+    const midRgb = levelTheme.lavaMid || "214, 62, 18";
+    const mistRgb = levelTheme.mistColor || "46, 168, 224";
     const pulse = 0.88 + Math.sin(engine.totalTime * 1.25) * 0.12;
     const lavaGlow = ctx.createRadialGradient(
       width * 0.5,
@@ -4903,8 +5263,8 @@
       height * 0.98,
       Math.max(width, height) * 0.74
     );
-    lavaGlow.addColorStop(0, `rgba(255, 118, 36, ${0.34 * pulse})`);
-    lavaGlow.addColorStop(0.42, `rgba(214, 62, 18, ${0.16 * pulse})`);
+    lavaGlow.addColorStop(0, `rgba(${glowRgb}, ${0.34 * pulse})`);
+    lavaGlow.addColorStop(0.42, `rgba(${midRgb}, ${0.16 * pulse})`);
     lavaGlow.addColorStop(1, "rgba(8, 7, 12, 0)");
     ctx.fillStyle = lavaGlow;
     ctx.fillRect(0, 0, width, height);
@@ -4918,7 +5278,7 @@
       height * 0.2,
       Math.max(width, height) * 0.55
     );
-    upperMist.addColorStop(0, "rgba(46, 168, 224, 0.07)");
+    upperMist.addColorStop(0, `rgba(${mistRgb}, 0.075)`);
     upperMist.addColorStop(1, "rgba(10, 12, 20, 0)");
     ctx.fillStyle = upperMist;
     ctx.fillRect(0, 0, width, height);
@@ -4931,10 +5291,15 @@
    * @param {number} height
    */
   function renderMountains(ctx, width, height) {
+    const playerOffset = engine.player ? engine.player.x - CONFIG.WORLD_WIDTH * 0.5 : 0;
+    const parallaxFactor = engine.vfxQuality === VFX_QUALITY.MINIMAL ? 0 : 1;
+    const farShift = -playerOffset * 0.018 * parallaxFactor;
+    const midShift = -playerOffset * 0.036 * parallaxFactor;
+
     const farPeaks = [
-      [0, 0.58], [0.08, 0.44], [0.17, 0.52], [0.27, 0.34], [0.36, 0.47],
+      [-0.08, 0.58], [0.08, 0.44], [0.17, 0.52], [0.27, 0.34], [0.36, 0.47],
       [0.48, 0.31], [0.58, 0.45], [0.69, 0.29], [0.79, 0.46], [0.89, 0.37],
-      [0.96, 0.48], [1, 0.42]
+      [0.96, 0.48], [1.08, 0.42]
     ];
 
     const farGrad = ctx.createLinearGradient(0, height * 0.26, 0, height * 0.9);
@@ -4944,11 +5309,11 @@
     ctx.fillStyle = farGrad;
 
     ctx.beginPath();
-    ctx.moveTo(0, height);
+    ctx.moveTo(-80, height);
     for (let i = 0; i < farPeaks.length; i++) {
-      ctx.lineTo(farPeaks[i][0] * width, farPeaks[i][1] * height);
+      ctx.lineTo(farPeaks[i][0] * width + farShift, farPeaks[i][1] * height);
     }
-    ctx.lineTo(width, height);
+    ctx.lineTo(width + 80, height);
     ctx.closePath();
     ctx.fill();
 
@@ -4957,7 +5322,7 @@
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     for (let i = 0; i < farPeaks.length; i++) {
-      const px = farPeaks[i][0] * width;
+      const px = farPeaks[i][0] * width + farShift;
       const py = farPeaks[i][1] * height;
       if (i === 0) {
         ctx.moveTo(px, py);
@@ -4968,9 +5333,9 @@
     ctx.stroke();
 
     const midRidges = [
-      [0, 0.68], [0.06, 0.59], [0.15, 0.67], [0.24, 0.54], [0.33, 0.64],
+      [-0.08, 0.68], [0.06, 0.59], [0.15, 0.67], [0.24, 0.54], [0.33, 0.64],
       [0.44, 0.58], [0.54, 0.66], [0.64, 0.55], [0.75, 0.63], [0.85, 0.52],
-      [0.94, 0.61], [1, 0.56]
+      [0.94, 0.61], [1.08, 0.56]
     ];
 
     const midGrad = ctx.createLinearGradient(0, height * 0.5, 0, height);
@@ -4980,11 +5345,11 @@
     ctx.fillStyle = midGrad;
 
     ctx.beginPath();
-    ctx.moveTo(0, height);
+    ctx.moveTo(-80, height);
     for (let i = 0; i < midRidges.length; i++) {
-      ctx.lineTo(midRidges[i][0] * width, midRidges[i][1] * height);
+      ctx.lineTo(midRidges[i][0] * width + midShift, midRidges[i][1] * height);
     }
-    ctx.lineTo(width, height);
+    ctx.lineTo(width + 80, height);
     ctx.closePath();
     ctx.fill();
   }
@@ -5251,6 +5616,11 @@
     ctx.save();
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
+    if (stress > 0.55 && engine.vfxQuality !== VFX_QUALITY.MINIMAL) {
+      const bloomPulse = 0.72 + 0.28 * Math.sin(engine.totalTime * 18);
+      ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${(stress - 0.5) * 0.24 * bloomPulse})`;
+      ctx.fillRect(p.x + 2, p.y + 1, p.w - 4, p.h - 2);
+    }
     for (let i = 0; i < p.cracks.length; i++) {
       const crack = p.cracks[i];
       if (stress < crack.threshold) {
@@ -5259,6 +5629,21 @@
 
       const localProgress = Math.min(1, (stress - crack.threshold) / 0.28);
       const pts = crack.points;
+      if (stress > 0.55 && engine.vfxQuality !== VFX_QUALITY.MINIMAL) {
+        ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${0.22 * localProgress})`;
+        ctx.lineWidth = 4.2 + stress * 1.4;
+        ctx.beginPath();
+        for (let k = 0; k < pts.length; k++) {
+          const px = p.x + pts[k][0] * p.w;
+          const py = p.y + pts[k][1] * p.h;
+          if (k === 0) {
+            ctx.moveTo(px, py);
+          } else {
+            ctx.lineTo(px, py);
+          }
+        }
+        ctx.stroke();
+      }
       ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${0.55 + localProgress * 0.4})`;
       ctx.lineWidth = 1.6 + stress * 0.9;
       ctx.beginPath();
@@ -5484,6 +5869,31 @@
       ctx.ellipse(crustX, crustY, crustW * 0.5, 4.5, 0, 0, Math.PI * 2);
       ctx.fill();
     }
+
+    // Subtle rising heat distortion ribbons above magma (never obscuring platforms).
+    if (engine.vfxQuality !== VFX_QUALITY.MINIMAL) {
+      const ribbonCount = engine.vfxQuality === VFX_QUALITY.REDUCED ? 2 : 3;
+      ctx.save();
+      ctx.lineWidth = 1.3;
+      for (let r = 0; r < ribbonCount; r++) {
+        const yOffset = surfaceBaseY - 14 - r * 14;
+        const alpha = 0.075 - r * 0.018;
+        ctx.strokeStyle = `rgba(255, 168, 92, ${alpha})`;
+        ctx.beginPath();
+        for (let x = leftX; x <= rightX + 36; x += 36) {
+          const shimmer =
+            Math.sin(x * 0.024 + t * 3.1 + r * 1.7) * 3.2 +
+            Math.cos(x * 0.015 - t * 2.2) * 1.5;
+          if (x === leftX) {
+            ctx.moveTo(x, yOffset + shimmer);
+          } else {
+            ctx.lineTo(x, yOffset + shimmer);
+          }
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
   }
 
   /**
@@ -5491,8 +5901,12 @@
    * @param {CanvasRenderingContext2D} ctx
    */
   function renderWorldParticles(ctx) {
+    const density = getVfxDensityScale();
+    const sparkLimit = Math.ceil(engine.sparks.length * density);
+    const moteLimit = Math.ceil(engine.ashMotes.length * density);
+
     // Rising hot sparks from fissures and magma sea.
-    for (let i = 0; i < engine.sparks.length; i++) {
+    for (let i = 0; i < sparkLimit; i++) {
       const spark = engine.sparks[i];
       const progress = spark.life / spark.maxLife;
       const alpha = Math.sin(progress * Math.PI);
@@ -5511,7 +5925,7 @@
     }
 
     // Drifting cavern ash and subtle cyan glass dust motes.
-    for (let i = 0; i < engine.ashMotes.length; i++) {
+    for (let i = 0; i < moteLimit; i++) {
       const mote = engine.ashMotes[i];
       const flicker = 0.45 + 0.55 * Math.sin(mote.phase);
       ctx.fillStyle = mote.isCyan
@@ -5554,7 +5968,8 @@
    * @param {number} height
    */
   function renderViewportEmbers(ctx, width, height) {
-    for (let i = 0; i < engine.embers.length; i++) {
+    const emberLimit = Math.ceil(engine.embers.length * getVfxDensityScale());
+    for (let i = 0; i < emberLimit; i++) {
       const ember = engine.embers[i];
       const x = ember.xRatio * width + Math.sin(ember.driftPhase) * 16;
       const y = ember.yRatio * height;
@@ -5980,6 +6395,19 @@
     ctx.save();
     ctx.translate(entity.x, entity.y);
 
+    if (engine.vfxQuality !== VFX_QUALITY.MINIMAL) {
+      const auraColor = activeTheme.isShadow ? "168, 108, 255" : "76, 224, 255";
+      const auraRadius = activeTheme.isShadow ? 34 : 38;
+      const auraAlpha = (activeTheme.isShadow ? 0.14 : 0.17) + Math.sin(engine.totalTime * 3.4) * 0.03;
+      const aura = ctx.createRadialGradient(0, -24, 4, 0, -24, auraRadius);
+      aura.addColorStop(0, `rgba(${auraColor}, ${auraAlpha})`);
+      aura.addColorStop(1, `rgba(${auraColor}, 0)`);
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(0, -24, auraRadius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     renderPlayerGroundShadow(ctx, pose, activeTheme);
 
     if (pose.climbTilt !== 0) {
@@ -6290,6 +6718,14 @@
     ctx.moveTo(10, 0);
     ctx.lineTo(Math.max(10, len - 10), 0);
     ctx.stroke();
+
+    if (engine.vfxQuality !== VFX_QUALITY.MINIMAL && len > 28) {
+      const travelX = 10 + (len - 20) * ((phase * 0.45) % 1);
+      ctx.fillStyle = `rgba(196, 250, 255, ${0.85 * energyGlow})`;
+      ctx.beginPath();
+      ctx.arc(travelX, 0, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // Subtle machined notch ticks along the beam flank.
     if (thickness >= 10 && len > 46) {
@@ -7640,6 +8076,7 @@
     renderShadowCharacter(ctx, engine.shadow);
     renderPlayer(ctx, engine.player, CHARACTER_THEMES.PLAYER);
     renderClimbInteractionFeedback(ctx, engine.player);
+    renderVfxSystem(ctx);
     renderLavaBasin(ctx, visibleLeft, visibleRight, visibleBottom);
     renderWorldParticles(ctx);
 
@@ -8094,8 +8531,8 @@
     const bar = layout.controlsBar;
     const label =
       bar.w < 540
-        ? "A/D MOVE  ·  SPACE JUMP  ·  E USE/CLIMB  ·  T PROJECT  ·  1-6 + F TRACE"
-        : "[A/D] MOVE   |   [SPACE] JUMP   |   [E + WASD] CLIMB / USE   |   [T] PROJECT   |   [Q / 1-6 + F] TRACE   |   [R] RESET";
+        ? "A/D MOVE  ·  SPACE JUMP  ·  E USE/CLIMB  ·  T PROJECT  ·  V VFX"
+        : `[A/D] MOVE  |  [SPACE] JUMP  |  [E] USE  |  [T] PROJECT  |  [1-6+F] TRACE  |  [R] RESET  |  [V] VFX (${engine.vfxQuality.toUpperCase()})`;
     const fontSize = Math.max(9.5, Math.min(bar.w * 0.0155, 11.5));
 
     ctx.save();
@@ -8296,6 +8733,23 @@
         ctx.strokeStyle = "#e6fcff";
         ctx.lineWidth = isMini ? 1.8 : 2.3;
         ctx.stroke();
+
+        // Flowing cyan shimmer dashes along completed trace segments.
+        if (engine.vfxQuality !== VFX_QUALITY.MINIMAL && animT >= 0.99) {
+          ctx.save();
+          ctx.strokeStyle = blueprint.isComplete
+            ? `rgba(232, 254, 255, ${0.62 * pulse})`
+            : "rgba(182, 248, 255, 0.48)";
+          ctx.lineWidth = isMini ? 1.4 : 2.0;
+          ctx.setLineDash([4, 8]);
+          ctx.lineDashOffset = -engine.totalTime * 28;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(endX, endY);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.restore();
+        }
       }
     }
 
@@ -9131,6 +9585,24 @@
           }
         : null,
     getHudLayout: () => getHudLayout(engine.width, engine.height),
+    getVfxState: () => {
+      let activeRings = 0;
+      if (engine.vfx && engine.vfx.pool) {
+        for (let i = 0; i < engine.vfx.pool.length; i++) {
+          if (engine.vfx.pool[i].active && engine.vfx.pool[i].kind === "ring") {
+            activeRings++;
+          }
+        }
+      }
+      return {
+        quality: engine.vfxQuality,
+        poolSize: engine.vfx ? engine.vfx.pool.length : 0,
+        activeParticles: engine.vfx ? engine.vfx.activeCount : 0,
+        activeRings
+      };
+    },
+    setVfxQuality,
+    toggleVfxQuality,
     getHud: () =>
       engine.hud
         ? {
