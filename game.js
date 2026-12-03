@@ -11,9 +11,157 @@
   const CONFIG = Object.freeze({
     MAX_DELTA_TIME: 0.1,
     MAX_DPR: 2,
-    EMBER_COUNT: 32,
+    WORLD_WIDTH: 1280,
+    WORLD_HEIGHT: 720,
+    EMBER_COUNT: 42,
+    SPARK_COUNT: 28,
+    ASH_MOTE_COUNT: 30,
+    GLINT_COUNT: 12,
     TITLE_TEXT: "OBSIDIAN PANTOGRAPH"
   });
+
+  const PALETTE = Object.freeze({
+    skyTop: "#050509",
+    skyMid: "#0d0b14",
+    skyHorizon: "#1c1010",
+    farMountain: "#0d0c14",
+    midMountain: "#13111c",
+    quarryRock: "#100f17",
+    quarryRockHighlight: "#1c1b28",
+    obsidianTop: "#1a1c29",
+    obsidianMid: "#0e0f17",
+    obsidianDeep: "#07070c",
+    cyanGlow: "rgba(64, 214, 255, 0.82)",
+    cyanSoft: "rgba(56, 198, 244, 0.24)",
+    lavaCore: "#fff0b3",
+    lavaBright: "#ff9b29",
+    lavaDeep: "#e64812",
+    lavaCrust: "#2b0d09"
+  });
+
+  // Single-screen quarry geometry defined in 1280x720 virtual world coordinates.
+  const QUARRY_PLATFORMS = Object.freeze([
+    {
+      id: "west-shelf",
+      x: 78,
+      y: 500,
+      w: 228,
+      h: 46,
+      bevel: 12,
+      underJags: [0.22, 0.52, 0.78],
+      facets: [
+        [0.08, 0.15, 0.34, 0.85, 0.2, 0.92],
+        [0.48, 0.1, 0.76, 0.88, 0.6, 0.12]
+      ]
+    },
+    {
+      id: "west-upper",
+      x: 132,
+      y: 282,
+      w: 192,
+      h: 38,
+      bevel: 10,
+      underJags: [0.3, 0.68],
+      facets: [
+        [0.14, 0.12, 0.42, 0.9, 0.25, 0.95],
+        [0.62, 0.15, 0.88, 0.82, 0.74, 0.15]
+      ]
+    },
+    {
+      id: "center-low-left",
+      x: 374,
+      y: 554,
+      w: 186,
+      h: 42,
+      bevel: 10,
+      underJags: [0.28, 0.62],
+      facets: [
+        [0.12, 0.14, 0.44, 0.86, 0.26, 0.92],
+        [0.58, 0.1, 0.86, 0.84, 0.7, 0.16]
+      ]
+    },
+    {
+      id: "center-bridge",
+      x: 526,
+      y: 424,
+      w: 228,
+      h: 40,
+      bevel: 12,
+      underJags: [0.2, 0.5, 0.82],
+      facets: [
+        [0.1, 0.12, 0.36, 0.88, 0.22, 0.92],
+        [0.44, 0.14, 0.72, 0.86, 0.56, 0.12],
+        [0.74, 0.15, 0.92, 0.78, 0.82, 0.15]
+      ]
+    },
+    {
+      id: "center-apex",
+      x: 544,
+      y: 208,
+      w: 192,
+      h: 36,
+      bevel: 10,
+      underJags: [0.25, 0.7],
+      facets: [
+        [0.14, 0.12, 0.45, 0.88, 0.28, 0.9],
+        [0.56, 0.14, 0.86, 0.85, 0.72, 0.14]
+      ]
+    },
+    {
+      id: "center-low-right",
+      x: 720,
+      y: 554,
+      w: 186,
+      h: 42,
+      bevel: 10,
+      underJags: [0.35, 0.72],
+      facets: [
+        [0.1, 0.16, 0.38, 0.84, 0.22, 0.9],
+        [0.54, 0.12, 0.84, 0.88, 0.68, 0.12]
+      ]
+    },
+    {
+      id: "east-upper",
+      x: 956,
+      y: 282,
+      w: 192,
+      h: 38,
+      bevel: 10,
+      underJags: [0.32, 0.66],
+      facets: [
+        [0.12, 0.15, 0.4, 0.88, 0.24, 0.92],
+        [0.58, 0.12, 0.86, 0.84, 0.72, 0.14]
+      ]
+    },
+    {
+      id: "east-shelf",
+      x: 974,
+      y: 500,
+      w: 228,
+      h: 46,
+      bevel: 12,
+      underJags: [0.24, 0.54, 0.8],
+      facets: [
+        [0.1, 0.14, 0.36, 0.88, 0.22, 0.94],
+        [0.52, 0.1, 0.8, 0.86, 0.64, 0.12]
+      ]
+    }
+  ]);
+
+  // Glowing lava fissures rising in the gaps between platforms.
+  const LAVA_FISSURES = Object.freeze([
+    { x: 340, topY: 486, bottomY: 676, width: 28, bend: -10, phase: 0.2 },
+    { x: 640, topY: 492, bottomY: 678, width: 34, bend: 8, phase: 1.7 },
+    { x: 940, topY: 486, bottomY: 676, width: 28, bend: 12, phase: 3.1 }
+  ]);
+
+  // Background volcanic rock spires and fissure seams in quarry wall cliffs.
+  const CLIFF_VEINS = Object.freeze([
+    { points: [[190, 320], [176, 396], [192, 466], [182, 540], [196, 648]], phase: 0.4 },
+    { points: [[462, 260], [450, 336], [468, 412], [454, 510]], phase: 1.9 },
+    { points: [[818, 250], [834, 344], [814, 428], [826, 514]], phase: 2.8 },
+    { points: [[1094, 320], [1110, 404], [1092, 476], [1106, 558], [1090, 648]], phase: 4.1 }
+  ]);
 
   const engine = {
     canvas: null,
@@ -25,6 +173,9 @@
     lastTimestamp: 0,
     totalTime: 0,
     embers: [],
+    sparks: [],
+    ashMotes: [],
+    glints: [],
     state: {
       current: GAME_STATES.BOOT,
       previous: null,
@@ -70,19 +221,89 @@
   }
 
   /**
-   * Creates ambient volcanic ember particles for the temporary background.
+   * Computes uniform scale and centering offset to map 1280x720 world coordinates
+   * onto the current responsive canvas while preserving single-screen framing.
+   * @param {number} width
+   * @param {number} height
+   * @returns {{scale: number, offsetX: number, offsetY: number}}
    */
-  function createAmbientEmbers() {
+  function getWorldTransform(width, height) {
+    const scale = Math.min(width / CONFIG.WORLD_WIDTH, height / CONFIG.WORLD_HEIGHT);
+    const offsetX = (width - CONFIG.WORLD_WIDTH * scale) * 0.5;
+    const offsetY = (height - CONFIG.WORLD_HEIGHT * scale) * 0.5;
+    return { scale, offsetX, offsetY };
+  }
+
+  /**
+   * Resets a rising lava fissure spark at one of the quarry fissures or lava basin.
+   * @param {object} spark
+   * @param {boolean} randomizeProgress
+   */
+  function resetSpark(spark, randomizeProgress) {
+    const fromFissure = Math.random() < 0.72;
+    if (fromFissure) {
+      const fissure = LAVA_FISSURES[Math.floor(Math.random() * LAVA_FISSURES.length)];
+      spark.x = fissure.x + (Math.random() - 0.5) * fissure.width * 0.75;
+      spark.y = fissure.topY + Math.random() * (fissure.bottomY - fissure.topY) * 0.55;
+    } else {
+      spark.x = 60 + Math.random() * (CONFIG.WORLD_WIDTH - 120);
+      spark.y = 656 + Math.random() * 14;
+    }
+
+    spark.vx = (Math.random() - 0.5) * 34;
+    spark.vy = -(55 + Math.random() * 95);
+    spark.life = randomizeProgress ? Math.random() * 1.4 : 0;
+    spark.maxLife = 1.1 + Math.random() * 1.3;
+    spark.size = 1.2 + Math.random() * 2.1;
+    spark.hueShift = Math.random();
+  }
+
+  /**
+   * Creates atmospheric embers, fissure sparks, cavern ash motes, and edge glints.
+   */
+  function createAtmosphericParticles() {
     engine.embers = [];
     for (let i = 0; i < CONFIG.EMBER_COUNT; i++) {
       engine.embers.push({
         xRatio: Math.random(),
         yRatio: Math.random(),
-        radius: 1 + Math.random() * 2.2,
-        speedY: 0.015 + Math.random() * 0.035,
+        radius: 0.9 + Math.random() * 2.1,
+        speedY: 0.016 + Math.random() * 0.036,
         driftPhase: Math.random() * Math.PI * 2,
-        driftSpeed: 0.6 + Math.random() * 1.1,
-        alpha: 0.18 + Math.random() * 0.45
+        driftSpeed: 0.7 + Math.random() * 1.2,
+        alpha: 0.22 + Math.random() * 0.48
+      });
+    }
+
+    engine.sparks = [];
+    for (let i = 0; i < CONFIG.SPARK_COUNT; i++) {
+      const spark = {};
+      resetSpark(spark, true);
+      engine.sparks.push(spark);
+    }
+
+    engine.ashMotes = [];
+    for (let i = 0; i < CONFIG.ASH_MOTE_COUNT; i++) {
+      engine.ashMotes.push({
+        x: Math.random() * CONFIG.WORLD_WIDTH,
+        y: Math.random() * (CONFIG.WORLD_HEIGHT * 0.85),
+        vx: 6 + Math.random() * 12,
+        vy: -3 + Math.random() * 6,
+        radius: 1 + Math.random() * 1.8,
+        phase: Math.random() * Math.PI * 2,
+        isCyan: Math.random() < 0.35
+      });
+    }
+
+    engine.glints = [];
+    for (let i = 0; i < CONFIG.GLINT_COUNT; i++) {
+      const platform = QUARRY_PLATFORMS[i % QUARRY_PLATFORMS.length];
+      engine.glints.push({
+        x: platform.x + 14 + Math.random() * Math.max(10, platform.w - 28),
+        y: platform.y + 1,
+        phase: Math.random() * Math.PI * 2,
+        speed: 1.2 + Math.random() * 1.8,
+        size: 4 + Math.random() * 5
       });
     }
   }
@@ -102,7 +323,7 @@
     }
 
     resizeCanvas();
-    createAmbientEmbers();
+    createAtmosphericParticles();
     window.addEventListener("resize", resizeCanvas);
 
     setState(GAME_STATES.TITLE);
@@ -126,7 +347,7 @@
   }
 
   /**
-   * Updates time-based ambient animation and state timers.
+   * Updates time-based environmental animations, particles, and state timers.
    * @param {number} dt - Delta time in seconds.
    */
   function update(dt) {
@@ -139,83 +360,688 @@
       ember.driftPhase += ember.driftSpeed * dt;
 
       if (ember.yRatio < -0.05) {
-        ember.yRatio = 1.05;
+        ember.yRatio = 1.04;
         ember.xRatio = Math.random();
       }
+    }
+
+    for (let i = 0; i < engine.sparks.length; i++) {
+      const spark = engine.sparks[i];
+      spark.life += dt;
+      if (spark.life >= spark.maxLife) {
+        resetSpark(spark, false);
+        continue;
+      }
+
+      spark.vx += Math.sin(engine.totalTime * 4.5 + i) * 24 * dt;
+      spark.vy += 32 * dt;
+      spark.x += spark.vx * dt;
+      spark.y += spark.vy * dt;
+    }
+
+    for (let i = 0; i < engine.ashMotes.length; i++) {
+      const mote = engine.ashMotes[i];
+      mote.phase += dt * 1.4;
+      mote.x += mote.vx * dt;
+      mote.y += (mote.vy + Math.sin(mote.phase) * 5) * dt;
+
+      if (mote.x > CONFIG.WORLD_WIDTH + 20) {
+        mote.x = -20;
+        mote.y = Math.random() * (CONFIG.WORLD_HEIGHT * 0.85);
+      }
+    }
+
+    for (let i = 0; i < engine.glints.length; i++) {
+      engine.glints[i].phase += engine.glints[i].speed * dt;
     }
   }
 
   /**
-   * Draws the temporary dark volcanic quarry atmosphere.
+   * Draws the deep volcanic sky gradient and rising molten horizon glow.
    * @param {CanvasRenderingContext2D} ctx
    * @param {number} width
    * @param {number} height
    */
-  function renderVolcanicBackground(ctx, width, height) {
-    const baseGradient = ctx.createLinearGradient(0, 0, 0, height);
-    baseGradient.addColorStop(0, "#07070b");
-    baseGradient.addColorStop(0.55, "#100d13");
-    baseGradient.addColorStop(1, "#1e100d");
-    ctx.fillStyle = baseGradient;
+  function renderSkyAndGlow(ctx, width, height) {
+    const skyGradient = ctx.createLinearGradient(0, 0, 0, height);
+    skyGradient.addColorStop(0, PALETTE.skyTop);
+    skyGradient.addColorStop(0.55, PALETTE.skyMid);
+    skyGradient.addColorStop(1, PALETTE.skyHorizon);
+    ctx.fillStyle = skyGradient;
     ctx.fillRect(0, 0, width, height);
 
-    const pulse = 0.88 + Math.sin(engine.totalTime * 1.3) * 0.12;
+    const pulse = 0.88 + Math.sin(engine.totalTime * 1.25) * 0.12;
     const lavaGlow = ctx.createRadialGradient(
       width * 0.5,
-      height * 1.06,
-      width * 0.05,
+      height * 1.03,
+      width * 0.04,
       width * 0.5,
-      height * 1.02,
-      Math.max(width, height) * 0.72
+      height * 0.98,
+      Math.max(width, height) * 0.74
     );
-    lavaGlow.addColorStop(0, `rgba(255, 112, 36, ${0.28 * pulse})`);
-    lavaGlow.addColorStop(0.45, `rgba(212, 66, 18, ${0.14 * pulse})`);
-    lavaGlow.addColorStop(1, "rgba(10, 8, 12, 0)");
+    lavaGlow.addColorStop(0, `rgba(255, 118, 36, ${0.34 * pulse})`);
+    lavaGlow.addColorStop(0.42, `rgba(214, 62, 18, ${0.16 * pulse})`);
+    lavaGlow.addColorStop(1, "rgba(8, 7, 12, 0)");
     ctx.fillStyle = lavaGlow;
     ctx.fillRect(0, 0, width, height);
 
-    // Subtle volcanic quarry silhouette ridge near the lower edge.
-    ctx.fillStyle = "#0a090e";
+    // Subtle cool cyan cavern haze near the upper quarry vault.
+    const upperMist = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.14,
+      10,
+      width * 0.5,
+      height * 0.2,
+      Math.max(width, height) * 0.55
+    );
+    upperMist.addColorStop(0, "rgba(46, 168, 224, 0.07)");
+    upperMist.addColorStop(1, "rgba(10, 12, 20, 0)");
+    ctx.fillStyle = upperMist;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  /**
+   * Draws layered jagged volcanic mountain silhouettes across the full width.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} width
+   * @param {number} height
+   */
+  function renderMountains(ctx, width, height) {
+    const farPeaks = [
+      [0, 0.58], [0.08, 0.44], [0.17, 0.52], [0.27, 0.34], [0.36, 0.47],
+      [0.48, 0.31], [0.58, 0.45], [0.69, 0.29], [0.79, 0.46], [0.89, 0.37],
+      [0.96, 0.48], [1, 0.42]
+    ];
+
+    const farGrad = ctx.createLinearGradient(0, height * 0.26, 0, height * 0.9);
+    farGrad.addColorStop(0, "#121320");
+    farGrad.addColorStop(0.65, PALETTE.farMountain);
+    farGrad.addColorStop(1, "#1e1112");
+    ctx.fillStyle = farGrad;
+
     ctx.beginPath();
     ctx.moveTo(0, height);
-    ctx.lineTo(0, height * 0.86);
-    ctx.lineTo(width * 0.14, height * 0.82);
-    ctx.lineTo(width * 0.28, height * 0.88);
-    ctx.lineTo(width * 0.43, height * 0.84);
-    ctx.lineTo(width * 0.58, height * 0.89);
-    ctx.lineTo(width * 0.74, height * 0.81);
-    ctx.lineTo(width * 0.89, height * 0.87);
-    ctx.lineTo(width, height * 0.83);
+    for (let i = 0; i < farPeaks.length; i++) {
+      ctx.lineTo(farPeaks[i][0] * width, farPeaks[i][1] * height);
+    }
     ctx.lineTo(width, height);
     ctx.closePath();
     ctx.fill();
 
-    // Faint ambient embers drifting upward.
+    // Subtle cyan rim-light along distant mountain ridges.
+    ctx.strokeStyle = "rgba(74, 186, 232, 0.14)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    for (let i = 0; i < farPeaks.length; i++) {
+      const px = farPeaks[i][0] * width;
+      const py = farPeaks[i][1] * height;
+      if (i === 0) {
+        ctx.moveTo(px, py);
+      } else {
+        ctx.lineTo(px, py);
+      }
+    }
+    ctx.stroke();
+
+    const midRidges = [
+      [0, 0.68], [0.06, 0.59], [0.15, 0.67], [0.24, 0.54], [0.33, 0.64],
+      [0.44, 0.58], [0.54, 0.66], [0.64, 0.55], [0.75, 0.63], [0.85, 0.52],
+      [0.94, 0.61], [1, 0.56]
+    ];
+
+    const midGrad = ctx.createLinearGradient(0, height * 0.5, 0, height);
+    midGrad.addColorStop(0, "#151420");
+    midGrad.addColorStop(0.7, "#110e15");
+    midGrad.addColorStop(1, "#26120e");
+    ctx.fillStyle = midGrad;
+
+    ctx.beginPath();
+    ctx.moveTo(0, height);
+    for (let i = 0; i < midRidges.length; i++) {
+      ctx.lineTo(midRidges[i][0] * width, midRidges[i][1] * height);
+    }
+    ctx.lineTo(width, height);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  /**
+   * Draws soft diagonal cavern skylight shafts and drifting heat haze ribbons.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} width
+   * @param {number} height
+   */
+  function renderCavernRays(ctx, width, height) {
+    ctx.save();
+    const rays = [
+      { xTop: 0.22, widthTop: 0.06, skew: 0.14, alpha: 0.035 },
+      { xTop: 0.52, widthTop: 0.09, skew: 0.1, alpha: 0.045 },
+      { xTop: 0.78, widthTop: 0.05, skew: -0.1, alpha: 0.03 }
+    ];
+
+    for (let i = 0; i < rays.length; i++) {
+      const ray = rays[i];
+      const topX = width * ray.xTop;
+      const topW = width * ray.widthTop;
+      const botX = topX + width * ray.skew;
+      const botW = topW * 2.2;
+
+      const grad = ctx.createLinearGradient(topX, 0, botX, height * 0.8);
+      grad.addColorStop(0, `rgba(92, 214, 255, ${ray.alpha})`);
+      grad.addColorStop(0.7, `rgba(56, 178, 224, ${ray.alpha * 0.35})`);
+      grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(topX, 0);
+      ctx.lineTo(topX + topW, 0);
+      ctx.lineTo(botX + botW, height * 0.85);
+      ctx.lineTo(botX - botW * 0.2, height * 0.85);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Draws stepped basalt quarry walls, framing rock pillars, and glowing cliff veins.
+   * @param {CanvasRenderingContext2D} ctx
+   */
+  function renderQuarryBackdropWalls(ctx) {
+    // Left stepped quarry cliff face extending far off-screen for wide viewports.
+    ctx.fillStyle = PALETTE.quarryRock;
+    ctx.beginPath();
+    ctx.moveTo(-400, -120);
+    ctx.lineTo(132, -120);
+    ctx.lineTo(116, 128);
+    ctx.lineTo(86, 204);
+    ctx.lineTo(104, 342);
+    ctx.lineTo(66, 466);
+    ctx.lineTo(94, 594);
+    ctx.lineTo(144, 690);
+    ctx.lineTo(-400, 690);
+    ctx.closePath();
+    ctx.fill();
+
+    // Right stepped quarry cliff face extending far off-screen for wide viewports.
+    ctx.beginPath();
+    ctx.moveTo(CONFIG.WORLD_WIDTH + 400, -120);
+    ctx.lineTo(1148, -120);
+    ctx.lineTo(1164, 128);
+    ctx.lineTo(1194, 204);
+    ctx.lineTo(1176, 342);
+    ctx.lineTo(1214, 466);
+    ctx.lineTo(1186, 594);
+    ctx.lineTo(1136, 690);
+    ctx.lineTo(CONFIG.WORLD_WIDTH + 400, 690);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle interior quarry basalt pillars behind platforms for puzzle-platformer depth.
+    const pillars = [
+      { x: 170, w: 68, top: 280 },
+      { x: 422, w: 58, top: 470 },
+      { x: 802, w: 58, top: 470 },
+      { x: 1042, w: 68, top: 280 }
+    ];
+
+    for (let i = 0; i < pillars.length; i++) {
+      const p = pillars[i];
+      const grad = ctx.createLinearGradient(p.x, p.top, p.x, 680);
+      grad.addColorStop(0, "#14131d");
+      grad.addColorStop(0.75, "#0d0c14");
+      grad.addColorStop(1, "#24110c");
+      ctx.fillStyle = grad;
+      ctx.fillRect(p.x, p.top, p.w, 680 - p.top);
+
+      ctx.strokeStyle = "rgba(68, 200, 240, 0.1)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.top);
+      ctx.lineTo(p.x, 660);
+      ctx.moveTo(p.x + p.w, p.top);
+      ctx.lineTo(p.x + p.w, 660);
+      ctx.stroke();
+    }
+
+    // Glowing magma seams etched into the quarry rock pillars.
+    for (let i = 0; i < CLIFF_VEINS.length; i++) {
+      const vein = CLIFF_VEINS[i];
+      const glowPulse = 0.55 + 0.45 * Math.sin(engine.totalTime * 1.9 + vein.phase);
+
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = `rgba(255, 92, 24, ${0.32 * glowPulse})`;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      for (let j = 0; j < vein.points.length; j++) {
+        const pt = vein.points[j];
+        if (j === 0) {
+          ctx.moveTo(pt[0], pt[1]);
+        } else {
+          ctx.lineTo(pt[0], pt[1]);
+        }
+      }
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(255, 198, 92, ${0.65 * glowPulse})`;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  /**
+   * Draws glowing lava fissures nestled in the gaps between obsidian platforms.
+   * @param {CanvasRenderingContext2D} ctx
+   */
+  function renderLavaFissures(ctx) {
+    for (let i = 0; i < LAVA_FISSURES.length; i++) {
+      const fissure = LAVA_FISSURES[i];
+      const pulse = 0.78 + 0.22 * Math.sin(engine.totalTime * 2.6 + fissure.phase);
+      const midY = (fissure.topY + fissure.bottomY) * 0.5;
+      const halfW = fissure.width * 0.5;
+
+      // Basalt crater rim housing the fissure.
+      ctx.fillStyle = "#0b0a10";
+      ctx.beginPath();
+      ctx.moveTo(fissure.x - halfW * 1.9, fissure.bottomY);
+      ctx.lineTo(fissure.x - halfW * 1.25, fissure.topY + 14);
+      ctx.lineTo(fissure.x - halfW * 0.4, fissure.topY - 6);
+      ctx.lineTo(fissure.x + halfW * 0.4, fissure.topY - 6);
+      ctx.lineTo(fissure.x + halfW * 1.25, fissure.topY + 14);
+      ctx.lineTo(fissure.x + halfW * 1.9, fissure.bottomY);
+      ctx.closePath();
+      ctx.fill();
+
+      // Soft radial heat aura around the fissure opening.
+      const aura = ctx.createRadialGradient(
+        fissure.x,
+        midY,
+        4,
+        fissure.x,
+        midY,
+        fissure.width * 3.1
+      );
+      aura.addColorStop(0, `rgba(255, 110, 28, ${0.42 * pulse})`);
+      aura.addColorStop(0.5, `rgba(220, 56, 14, ${0.18 * pulse})`);
+      aura.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = aura;
+      ctx.fillRect(
+        fissure.x - fissure.width * 3.2,
+        fissure.topY - 64,
+        fissure.width * 6.4,
+        fissure.bottomY - fissure.topY + 80
+      );
+
+      // Outer molten lava channel.
+      const channelGrad = ctx.createLinearGradient(0, fissure.topY, 0, fissure.bottomY);
+      channelGrad.addColorStop(0, `rgba(255, 122, 32, ${0.85 * pulse})`);
+      channelGrad.addColorStop(0.5, "#ff5c18");
+      channelGrad.addColorStop(1, "#ff9e2c");
+
+      ctx.fillStyle = channelGrad;
+      ctx.beginPath();
+      ctx.moveTo(fissure.x - 2, fissure.topY);
+      ctx.quadraticCurveTo(
+        fissure.x + fissure.bend - halfW * 0.7,
+        midY,
+        fissure.x - halfW * 0.9,
+        fissure.bottomY
+      );
+      ctx.lineTo(fissure.x + halfW * 0.9, fissure.bottomY);
+      ctx.quadraticCurveTo(
+        fissure.x + fissure.bend + halfW * 0.7,
+        midY,
+        fissure.x + 2,
+        fissure.topY
+      );
+      ctx.closePath();
+      ctx.fill();
+
+      // White-hot inner core filament.
+      ctx.fillStyle = `rgba(255, 240, 179, ${0.86 * pulse})`;
+      ctx.beginPath();
+      ctx.moveTo(fissure.x, fissure.topY + 12);
+      ctx.quadraticCurveTo(
+        fissure.x + fissure.bend - halfW * 0.22,
+        midY,
+        fissure.x - halfW * 0.3,
+        fissure.bottomY
+      );
+      ctx.lineTo(fissure.x + halfW * 0.3, fissure.bottomY);
+      ctx.quadraticCurveTo(
+        fissure.x + fissure.bend + halfW * 0.22,
+        midY,
+        fissure.x,
+        fissure.topY + 12
+      );
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  /**
+   * Builds and traces the jagged vitric polygon path for a single obsidian platform.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {object} p
+   */
+  function tracePlatformPolygon(ctx, p) {
+    const b = p.bevel;
+    ctx.beginPath();
+    ctx.moveTo(p.x + b, p.y);
+    ctx.lineTo(p.x + p.w - b, p.y);
+    ctx.lineTo(p.x + p.w, p.y + b);
+    ctx.lineTo(p.x + p.w - b * 0.45, p.y + p.h * 0.72);
+    ctx.lineTo(p.x + p.w - b * 1.1, p.y + p.h);
+
+    for (let i = p.underJags.length - 1; i >= 0; i--) {
+      const jagX = p.x + p.w * p.underJags[i];
+      const jagY = p.y + p.h + (i % 2 === 0 ? 11 : 5);
+      ctx.lineTo(jagX, jagY);
+    }
+
+    ctx.lineTo(p.x + b * 1.1, p.y + p.h);
+    ctx.lineTo(p.x + b * 0.45, p.y + p.h * 0.72);
+    ctx.lineTo(p.x, p.y + b);
+    ctx.closePath();
+  }
+
+  /**
+   * Draws a single volcanic-glass obsidian platform with conchoidal facets,
+   * specular glass sheen, cyan-blue top rim, and warm lava under-bounce.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {object} p
+   */
+  function renderSinglePlatform(ctx, p) {
+    ctx.save();
+
+    // Soft cast shadow underneath the platform.
+    ctx.fillStyle = "rgba(3, 3, 6, 0.65)";
+    ctx.fillRect(p.x + 8, p.y + p.h - 2, p.w - 16, 12);
+
+    // Base obsidian body fill.
+    tracePlatformPolygon(ctx, p);
+    const bodyGrad = ctx.createLinearGradient(p.x, p.y, p.x, p.y + p.h + 10);
+    bodyGrad.addColorStop(0, PALETTE.obsidianTop);
+    bodyGrad.addColorStop(0.45, PALETTE.obsidianMid);
+    bodyGrad.addColorStop(1, PALETTE.obsidianDeep);
+    ctx.fillStyle = bodyGrad;
+    ctx.fill();
+
+    // Clip internal glass facets and diagonal vitric reflections inside the silhouette.
+    ctx.save();
+    tracePlatformPolygon(ctx, p);
+    ctx.clip();
+
+    // Internal angular glass fracture facets.
+    for (let i = 0; i < p.facets.length; i++) {
+      const f = p.facets[i];
+      ctx.fillStyle = i % 2 === 0
+        ? "rgba(54, 178, 224, 0.11)"
+        : "rgba(18, 22, 36, 0.55)";
+      ctx.beginPath();
+      ctx.moveTo(p.x + f[0] * p.w, p.y + f[1] * p.h);
+      ctx.lineTo(p.x + f[2] * p.w, p.y + f[3] * p.h);
+      ctx.lineTo(p.x + f[4] * p.w, p.y + f[5] * p.h);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = "rgba(120, 226, 255, 0.18)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    // Diagonal glassy specular bands across the obsidian surface.
+    const sheenGrad = ctx.createLinearGradient(p.x, p.y, p.x + p.w * 0.7, p.y + p.h);
+    sheenGrad.addColorStop(0, "rgba(130, 232, 255, 0)");
+    sheenGrad.addColorStop(0.44, "rgba(130, 232, 255, 0.08)");
+    sheenGrad.addColorStop(0.5, "rgba(210, 248, 255, 0.16)");
+    sheenGrad.addColorStop(0.56, "rgba(130, 232, 255, 0.05)");
+    sheenGrad.addColorStop(1, "rgba(130, 232, 255, 0)");
+    ctx.fillStyle = sheenGrad;
+    ctx.fillRect(p.x, p.y, p.w, p.h + 12);
+
+    // Subtle warm molten underglow reflected onto the lower fractured edge.
+    const lavaBounce = ctx.createLinearGradient(0, p.y + p.h * 0.45, 0, p.y + p.h + 10);
+    lavaBounce.addColorStop(0, "rgba(255, 92, 24, 0)");
+    lavaBounce.addColorStop(1, "rgba(255, 102, 28, 0.28)");
+    ctx.fillStyle = lavaBounce;
+    ctx.fillRect(p.x, p.y + p.h * 0.45, p.w, p.h * 0.65 + 10);
+
+    ctx.restore();
+
+    // Subtle dark vitric outline around the full stone.
+    tracePlatformPolygon(ctx, p);
+    ctx.strokeStyle = "rgba(12, 14, 22, 0.9)";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Crisp cyan-blue bevel highlight along the walkable obsidian top surface.
+    const topGlow = ctx.createLinearGradient(p.x, 0, p.x + p.w, 0);
+    topGlow.addColorStop(0, "rgba(56, 198, 244, 0.25)");
+    topGlow.addColorStop(0.5, PALETTE.cyanGlow);
+    topGlow.addColorStop(1, "rgba(56, 198, 244, 0.25)");
+
+    ctx.strokeStyle = topGlow;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(p.x + p.bevel * 0.3, p.y + 4);
+    ctx.lineTo(p.x + p.bevel, p.y + 1);
+    ctx.lineTo(p.x + p.w - p.bevel, p.y + 1);
+    ctx.lineTo(p.x + p.w - p.bevel * 0.3, p.y + 4);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws all obsidian quarry platforms.
+   * @param {CanvasRenderingContext2D} ctx
+   */
+  function renderObsidianPlatforms(ctx) {
+    for (let i = 0; i < QUARRY_PLATFORMS.length; i++) {
+      renderSinglePlatform(ctx, QUARRY_PLATFORMS[i]);
+    }
+  }
+
+  /**
+   * Draws the undulating molten lava basin along the quarry floor.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} leftX - Leftmost visible world X.
+   * @param {number} rightX - Rightmost visible world X.
+   * @param {number} bottomY - Bottommost visible world Y.
+   */
+  function renderLavaBasin(ctx, leftX, rightX, bottomY) {
+    const surfaceBaseY = 666;
+    const step = 28;
+    const t = engine.totalTime;
+
+    // Heat shimmer glow just above the lava surface.
+    const surfaceAura = ctx.createLinearGradient(0, surfaceBaseY - 78, 0, surfaceBaseY + 20);
+    surfaceAura.addColorStop(0, "rgba(255, 92, 24, 0)");
+    surfaceAura.addColorStop(0.65, "rgba(255, 98, 26, 0.18)");
+    surfaceAura.addColorStop(1, "rgba(255, 138, 42, 0.42)");
+    ctx.fillStyle = surfaceAura;
+    ctx.fillRect(leftX, surfaceBaseY - 78, rightX - leftX, 98);
+
+    // Molten lava body.
+    const lavaGrad = ctx.createLinearGradient(0, surfaceBaseY - 6, 0, Math.max(bottomY, surfaceBaseY + 70));
+    lavaGrad.addColorStop(0, PALETTE.lavaCore);
+    lavaGrad.addColorStop(0.14, PALETTE.lavaBright);
+    lavaGrad.addColorStop(0.55, PALETTE.lavaDeep);
+    lavaGrad.addColorStop(1, "#7b1d07");
+
+    ctx.fillStyle = lavaGrad;
+    ctx.beginPath();
+    ctx.moveTo(leftX, Math.max(bottomY, surfaceBaseY + 80));
+    for (let x = leftX; x <= rightX + step; x += step) {
+      const wave =
+        Math.sin(x * 0.02 + t * 2.1) * 3.5 +
+        Math.cos(x * 0.045 - t * 1.4) * 2;
+      ctx.lineTo(x, surfaceBaseY + wave);
+    }
+    ctx.lineTo(rightX + step, Math.max(bottomY, surfaceBaseY + 80));
+    ctx.closePath();
+    ctx.fill();
+
+    // Bright surface meniscus line.
+    ctx.strokeStyle = "rgba(255, 243, 196, 0.85)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let x = leftX; x <= rightX + step; x += step) {
+      const wave =
+        Math.sin(x * 0.02 + t * 2.1) * 3.5 +
+        Math.cos(x * 0.045 - t * 1.4) * 2;
+      if (x === leftX) {
+        ctx.moveTo(x, surfaceBaseY + wave);
+      } else {
+        ctx.lineTo(x, surfaceBaseY + wave);
+      }
+    }
+    ctx.stroke();
+
+    // Slowly drifting dark cooled-slag crust islands on the magma surface.
+    ctx.fillStyle = PALETTE.lavaCrust;
+    for (let i = 0; i < 6; i++) {
+      const crustX = ((i * 230 + t * 14) % (CONFIG.WORLD_WIDTH + 160)) - 80;
+      const crustY = surfaceBaseY + 9 + Math.sin(crustX * 0.02 + t * 2) * 2;
+      const crustW = 42 + (i % 3) * 22;
+      ctx.beginPath();
+      ctx.ellipse(crustX, crustY, crustW * 0.5, 4.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  /**
+   * Draws world-space fissure sparks, ash motes, and vitric edge glints.
+   * @param {CanvasRenderingContext2D} ctx
+   */
+  function renderWorldParticles(ctx) {
+    // Rising hot sparks from fissures and magma sea.
+    for (let i = 0; i < engine.sparks.length; i++) {
+      const spark = engine.sparks[i];
+      const progress = spark.life / spark.maxLife;
+      const alpha = Math.sin(progress * Math.PI);
+      if (alpha <= 0.02) {
+        continue;
+      }
+
+      const color = spark.hueShift > 0.45
+        ? `rgba(255, 212, 110, ${alpha * 0.92})`
+        : `rgba(255, 118, 36, ${alpha * 0.88})`;
+
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(spark.x, spark.y, spark.size * (1 - progress * 0.4), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Drifting cavern ash and subtle cyan glass dust motes.
+    for (let i = 0; i < engine.ashMotes.length; i++) {
+      const mote = engine.ashMotes[i];
+      const flicker = 0.45 + 0.55 * Math.sin(mote.phase);
+      ctx.fillStyle = mote.isCyan
+        ? `rgba(92, 216, 255, ${0.28 * flicker})`
+        : `rgba(218, 208, 200, ${0.18 * flicker})`;
+      ctx.beginPath();
+      ctx.arc(mote.x, mote.y, mote.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Periodic star-like glints on obsidian platform top edges.
+    for (let i = 0; i < engine.glints.length; i++) {
+      const glint = engine.glints[i];
+      const wave = Math.max(0, Math.sin(glint.phase));
+      const intensity = Math.pow(wave, 8);
+      if (intensity < 0.05) {
+        continue;
+      }
+
+      const len = glint.size * intensity;
+      ctx.strokeStyle = `rgba(176, 244, 255, ${0.85 * intensity})`;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(glint.x - len, glint.y);
+      ctx.lineTo(glint.x + len, glint.y);
+      ctx.moveTo(glint.x, glint.y - len * 0.7);
+      ctx.lineTo(glint.x, glint.y + len * 0.7);
+      ctx.stroke();
+    }
+  }
+
+  /**
+   * Draws full-screen drifting embers across the entire viewport.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} width
+   * @param {number} height
+   */
+  function renderViewportEmbers(ctx, width, height) {
     for (let i = 0; i < engine.embers.length; i++) {
       const ember = engine.embers[i];
-      const x = ember.xRatio * width + Math.sin(ember.driftPhase) * 14;
+      const x = ember.xRatio * width + Math.sin(ember.driftPhase) * 16;
       const y = ember.yRatio * height;
       const flicker = 0.65 + 0.35 * Math.sin(engine.totalTime * 3 + ember.driftPhase);
 
-      ctx.fillStyle = `rgba(255, 140, 52, ${ember.alpha * flicker})`;
+      ctx.fillStyle = `rgba(255, 138, 48, ${ember.alpha * flicker})`;
       ctx.beginPath();
       ctx.arc(x, y, ember.radius, 0, Math.PI * 2);
       ctx.fill();
     }
+  }
 
-    // Soft outer vignette for depth.
+  /**
+   * Draws an atmospheric vignette around the viewport perimeter.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} width
+   * @param {number} height
+   */
+  function renderVignette(ctx, width, height) {
     const vignette = ctx.createRadialGradient(
       width * 0.5,
       height * 0.5,
-      Math.min(width, height) * 0.25,
+      Math.min(width, height) * 0.28,
       width * 0.5,
       height * 0.5,
       Math.max(width, height) * 0.78
     );
     vignette.addColorStop(0, "rgba(0, 0, 0, 0)");
-    vignette.addColorStop(1, "rgba(4, 4, 7, 0.68)");
+    vignette.addColorStop(1, "rgba(4, 4, 8, 0.68)");
     ctx.fillStyle = vignette;
     ctx.fillRect(0, 0, width, height);
+  }
+
+  /**
+   * Renders the full volcanic glass quarry environment across background and world layers.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} width
+   * @param {number} height
+   */
+  function renderQuarryEnvironment(ctx, width, height) {
+    renderSkyAndGlow(ctx, width, height);
+    renderMountains(ctx, width, height);
+    renderCavernRays(ctx, width, height);
+
+    const { scale, offsetX, offsetY } = getWorldTransform(width, height);
+    const visibleLeft = -offsetX / scale;
+    const visibleRight = (width - offsetX) / scale;
+    const visibleBottom = (height - offsetY) / scale;
+
+    ctx.save();
+    ctx.translate(offsetX, offsetY);
+    ctx.scale(scale, scale);
+
+    renderQuarryBackdropWalls(ctx);
+    renderLavaFissures(ctx);
+    renderObsidianPlatforms(ctx);
+    renderLavaBasin(ctx, visibleLeft, visibleRight, visibleBottom);
+    renderWorldParticles(ctx);
+
+    ctx.restore();
+
+    renderViewportEmbers(ctx, width, height);
+    renderVignette(ctx, width, height);
   }
 
   /**
@@ -230,17 +1056,37 @@
     const fontSize = Math.max(22, Math.min(width * 0.052, 64));
 
     ctx.save();
+
+    // Subtle dark atmospheric halo behind the title to preserve crisp contrast.
+    const titleBacking = ctx.createRadialGradient(
+      centerX,
+      centerY,
+      10,
+      centerX,
+      centerY,
+      Math.min(width * 0.42, 360)
+    );
+    titleBacking.addColorStop(0, "rgba(6, 6, 10, 0.72)");
+    titleBacking.addColorStop(1, "rgba(6, 6, 10, 0)");
+    ctx.fillStyle = titleBacking;
+    ctx.fillRect(
+      centerX - Math.min(width * 0.45, 380),
+      centerY - fontSize * 1.8,
+      Math.min(width * 0.9, 760),
+      fontSize * 3.6
+    );
+
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.font = `700 ${fontSize}px "Segoe UI", "Trebuchet MS", sans-serif`;
 
     // Subtle molten ambient glow behind the title.
-    ctx.shadowColor = "rgba(255, 108, 36, 0.45)";
+    ctx.shadowColor = "rgba(255, 108, 36, 0.48)";
     ctx.shadowBlur = 24;
     ctx.fillStyle = "#f2ede6";
     ctx.fillText(CONFIG.TITLE_TEXT, centerX, centerY);
 
-    // Crisp hairline accent above and below the title.
+    // Crisp cyan hairline accent above and below the title.
     const ruleHalfWidth = Math.min(width * 0.28, 220);
     const ruleOffsetY = fontSize * 0.85;
     const ruleGradient = ctx.createLinearGradient(
@@ -250,7 +1096,7 @@
       0
     );
     ruleGradient.addColorStop(0, "rgba(64, 212, 255, 0)");
-    ruleGradient.addColorStop(0.5, "rgba(64, 212, 255, 0.7)");
+    ruleGradient.addColorStop(0.5, "rgba(64, 212, 255, 0.78)");
     ruleGradient.addColorStop(1, "rgba(64, 212, 255, 0)");
 
     ctx.shadowBlur = 0;
@@ -276,7 +1122,7 @@
       return;
     }
 
-    renderVolcanicBackground(ctx, engine.width, engine.height);
+    renderQuarryEnvironment(ctx, engine.width, engine.height);
 
     if (engine.state.current === GAME_STATES.TITLE) {
       renderTitleScreen(ctx, engine.width, engine.height);
