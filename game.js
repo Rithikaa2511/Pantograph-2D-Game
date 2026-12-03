@@ -150,10 +150,19 @@
     WORLD_GROUND_Y: 660
   });
 
+  const GLASS_CONFIG = Object.freeze({
+    CRACK_DURATION: 0.72,
+    SHADOW_CRACK_MULTIPLIER: 2.2,
+    FRAGMENT_GRAVITY: 1180,
+    FRAGMENT_MIN_LIFE: 1.15,
+    FRAGMENT_MAX_LIFE: 1.85
+  });
+
   // Single-screen quarry geometry defined in 1280x720 virtual world coordinates.
   const QUARRY_PLATFORMS = Object.freeze([
     {
       id: "west-shelf",
+      fragile: false,
       x: 78,
       y: 500,
       w: 228,
@@ -167,6 +176,7 @@
     },
     {
       id: "west-upper",
+      fragile: true,
       x: 132,
       y: 282,
       w: 192,
@@ -180,6 +190,7 @@
     },
     {
       id: "center-low-left",
+      fragile: false,
       x: 374,
       y: 554,
       w: 186,
@@ -193,6 +204,7 @@
     },
     {
       id: "center-bridge",
+      fragile: true,
       x: 526,
       y: 424,
       w: 228,
@@ -207,6 +219,7 @@
     },
     {
       id: "center-apex",
+      fragile: false,
       x: 544,
       y: 208,
       w: 192,
@@ -220,6 +233,7 @@
     },
     {
       id: "center-low-right",
+      fragile: false,
       x: 720,
       y: 554,
       w: 186,
@@ -233,6 +247,7 @@
     },
     {
       id: "east-upper",
+      fragile: true,
       x: 956,
       y: 282,
       w: 192,
@@ -246,6 +261,7 @@
     },
     {
       id: "east-shelf",
+      fragile: false,
       x: 974,
       y: 500,
       w: 228,
@@ -376,11 +392,15 @@
     sparks: [],
     ashMotes: [],
     glints: [],
+    platforms: [],
+    glassFragments: [],
+    glassSparks: [],
     pantographs: [],
     blueprint: null,
     player: null,
     shadow: null,
     shadowWorld: null,
+    audioCtx: null,
     input: {
       left: false,
       right: false,
@@ -518,6 +538,7 @@
     for (let i = 0; i < CONFIG.GLINT_COUNT; i++) {
       const platform = QUARRY_PLATFORMS[i % QUARRY_PLATFORMS.length];
       engine.glints.push({
+        platformId: platform.id,
         x: platform.x + 14 + Math.random() * Math.max(10, platform.w - 28),
         y: platform.y + 1,
         phase: Math.random() * Math.PI * 2,
@@ -718,20 +739,24 @@
 
   /**
    * Returns solid environment colliders for player physics resolution.
-   * Includes the Phase 11 resonance barrier gate when locked and clear of the player.
+   * Excludes shattered fragile platforms and includes locked Phase 11 gate.
    * @returns {Array<{id: string, x: number, y: number, w: number, h: number, type: string}>}
    */
   function getEnvironmentColliders() {
     const colliders = [];
-    for (let i = 0; i < QUARRY_PLATFORMS.length; i++) {
-      const p = QUARRY_PLATFORMS[i];
+    const sourcePlatforms = engine.platforms.length > 0 ? engine.platforms : QUARRY_PLATFORMS;
+    for (let i = 0; i < sourcePlatforms.length; i++) {
+      const p = sourcePlatforms[i];
+      if (p.state === "shattered") {
+        continue;
+      }
       colliders.push({
         id: p.id,
         x: p.x,
         y: p.y,
         w: p.w,
         h: p.h,
-        type: "platform"
+        type: p.fragile ? "fragile-platform" : "platform"
       });
     }
 
@@ -2267,6 +2292,309 @@
   }
 
   /**
+   * Generates deterministic branching crack paths across a fragile obsidian glass platform.
+   * @param {object} spec
+   * @returns {Array<object>}
+   */
+  function generatePlatformCrackLines(spec) {
+    const cracks = [];
+    const branches = 7;
+    for (let i = 0; i < branches; i++) {
+      const startX = spec.w * (0.14 + (i / (branches - 1)) * 0.72);
+      const startY = i % 2 === 0 ? 2 : spec.h * 0.25;
+      const midX = startX + ((i % 2 === 0 ? 1 : -1) * (10 + (i % 3) * 6));
+      const midY = spec.h * (0.45 + (i % 3) * 0.12);
+      const endX = midX + ((i % 2 === 0 ? -1 : 1) * (8 + (i % 2) * 8));
+      const endY = spec.h - 2;
+
+      cracks.push({
+        threshold: i * 0.11,
+        points: [
+          [startX, startY],
+          [midX, midY],
+          [endX, endY]
+        ]
+      });
+    }
+    return cracks;
+  }
+
+  /**
+   * Initializes runtime platform instances so fragile glass planes can crack and shatter.
+   */
+  function createPlatforms() {
+    engine.glassFragments = [];
+    engine.glassSparks = [];
+    engine.platforms = QUARRY_PLATFORMS.map((spec) => ({
+      id: spec.id,
+      fragile: Boolean(spec.fragile),
+      x: spec.x,
+      y: spec.y,
+      w: spec.w,
+      h: spec.h,
+      bevel: spec.bevel,
+      underJags: spec.underJags.slice(),
+      facets: spec.facets.map((f) => f.slice()),
+      state: "intact",
+      crackProgress: 0,
+      shakePhase: 0,
+      shatteredBy: null,
+      cracks: spec.fragile ? generatePlatformCrackLines(spec) : []
+    }));
+  }
+
+  /**
+   * Plays a brief crystalline glass-shatter sound via Web Audio API when supported.
+   */
+  function playGlassShatterSound() {
+    try {
+      const AudioCtor = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtor) {
+        return;
+      }
+      if (!engine.audioCtx) {
+        engine.audioCtx = new AudioCtor();
+      }
+      const ctx = engine.audioCtx;
+      if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+        ctx.resume();
+      }
+
+      const now = ctx.currentTime;
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      const gain = ctx.createGain();
+
+      osc1.type = "triangle";
+      osc1.frequency.setValueAtTime(1780, now);
+      osc1.frequency.exponentialRampToValueAtTime(620, now + 0.18);
+
+      osc2.type = "sine";
+      osc2.frequency.setValueAtTime(2640, now);
+      osc2.frequency.exponentialRampToValueAtTime(980, now + 0.14);
+
+      gain.gain.setValueAtTime(0.08, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+
+      osc1.connect(gain);
+      osc2.connect(gain);
+      gain.connect(ctx.destination);
+
+      osc1.start(now);
+      osc2.start(now);
+      osc1.stop(now + 0.21);
+      osc2.stop(now + 0.21);
+    } catch (_) {
+      // Audio is optional; ignore autoplay or headless environment restrictions.
+    }
+  }
+
+  /**
+   * Spawns rotating polygonal obsidian glass shards for a shattered platform.
+   * @param {object} platform
+   */
+  function createGlassFragments(platform) {
+    const cols = 6;
+    const rows = 3;
+    const cellW = platform.w / cols;
+    const cellH = platform.h / rows;
+    const centerX = platform.x + platform.w * 0.5;
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const fx = platform.x + (c + 0.5) * cellW + (Math.random() - 0.5) * 8;
+        const fy = platform.y + (r + 0.5) * cellH + (Math.random() - 0.5) * 6;
+        const radiusX = cellW * (0.36 + Math.random() * 0.22);
+        const radiusY = cellH * (0.4 + Math.random() * 0.25);
+
+        const vertices = [
+          [-radiusX * (0.6 + Math.random() * 0.4), -radiusY * (0.5 + Math.random() * 0.5)],
+          [radiusX * (0.5 + Math.random() * 0.5), -radiusY * (0.4 + Math.random() * 0.5)],
+          [radiusX * (0.6 + Math.random() * 0.4), radiusY * (0.5 + Math.random() * 0.5)],
+          [-radiusX * (0.4 + Math.random() * 0.5), radiusY * (0.4 + Math.random() * 0.5)]
+        ];
+
+        engine.glassFragments.push({
+          x: fx,
+          y: fy,
+          vx: (fx - centerX) * 1.15 + (Math.random() - 0.5) * 150,
+          vy: -(35 + Math.random() * 145) + r * 20,
+          angle: Math.random() * Math.PI * 2,
+          angularVel: (Math.random() - 0.5) * 11,
+          vertices,
+          life: 0,
+          maxLife:
+            GLASS_CONFIG.FRAGMENT_MIN_LIFE +
+            Math.random() * (GLASS_CONFIG.FRAGMENT_MAX_LIFE - GLASS_CONFIG.FRAGMENT_MIN_LIFE),
+          isBrightShard: Math.random() < 0.55
+        });
+      }
+    }
+  }
+
+  /**
+   * Spawns glowing cyan and ember sparks during a glass shatter burst.
+   * @param {object} platform
+   */
+  function createGlassSparks(platform) {
+    const count = 22;
+    for (let i = 0; i < count; i++) {
+      engine.glassSparks.push({
+        x: platform.x + Math.random() * platform.w,
+        y: platform.y + Math.random() * platform.h,
+        vx: (Math.random() - 0.5) * 240,
+        vy: -(50 + Math.random() * 190),
+        radius: 1.3 + Math.random() * 2.2,
+        life: 0,
+        maxLife: 0.45 + Math.random() * 0.5,
+        isCyan: Math.random() < 0.72
+      });
+    }
+  }
+
+  /**
+   * Transitions a fragile glass platform permanently to shattered and clears player support if needed.
+   * @param {object} platform
+   * @param {"player"|"shadow"} source
+   */
+  function shatterGlassPlatform(platform, source) {
+    if (!platform || !platform.fragile || platform.state === "shattered") {
+      return;
+    }
+
+    platform.state = "shattered";
+    platform.crackProgress = 1;
+    platform.shatteredBy = source;
+
+    if (engine.player && engine.player.standingPlatformId === platform.id) {
+      engine.player.onGround = false;
+      engine.player.standingPlatformId = null;
+    }
+
+    createGlassFragments(platform);
+    createGlassSparks(platform);
+    playGlassShatterSound();
+
+    if (source === "shadow") {
+      setShadowFeedback(
+        "SHADOW RESONANCE SHATTERED CLEAVAGE GLASS!",
+        "hazard",
+        2.2
+      );
+    }
+  }
+
+  /**
+   * Evaluates player weight contact against intact/cracking fragile glass platforms.
+   * @param {object} p
+   * @param {number} dt
+   */
+  function updatePlayerGlassInteraction(p, dt) {
+    const player = engine.player;
+    if (!player || player.climb) {
+      return;
+    }
+
+    const standingOn =
+      player.onGround && player.standingPlatformId === p.id;
+    if (!standingOn) {
+      return;
+    }
+
+    p.state = "cracking";
+    p.crackProgress += dt / GLASS_CONFIG.CRACK_DURATION;
+    if (p.crackProgress >= 1) {
+      shatterGlassPlatform(p, "player");
+    }
+  }
+
+  /**
+   * Evaluates 3-second delayed shadow contact against intact/cracking fragile glass platforms.
+   * Kept separate from player glass interactions.
+   * @param {object} p
+   * @param {number} dt
+   */
+  function updateShadowGlassInteraction(p, dt) {
+    const shadow = engine.shadow;
+    if (!shadow || !shadow.active || p.state === "shattered") {
+      return;
+    }
+
+    const shadowBox = getShadowCollider(shadow);
+    const onTop =
+      shadow.onGround &&
+      Math.abs(shadow.y - p.y) <= 2.5 &&
+      shadowBox.x + shadowBox.w > p.x &&
+      shadowBox.x < p.x + p.w;
+
+    if (!onTop && !rectsOverlap(shadowBox, p)) {
+      return;
+    }
+
+    p.state = "cracking";
+    p.crackProgress +=
+      (dt / GLASS_CONFIG.CRACK_DURATION) * GLASS_CONFIG.SHADOW_CRACK_MULTIPLIER;
+    if (p.crackProgress >= 1) {
+      shatterGlassPlatform(p, "shadow");
+    }
+  }
+
+  /**
+   * Updates fragile glass platforms, falling rotating fragments, and shatter particles.
+   * @param {number} dt
+   */
+  function updateGlassSystem(dt) {
+    if (engine.state.current === GAME_STATES.BOOT || engine.state.current === GAME_STATES.PAUSED) {
+      return;
+    }
+
+    for (let i = 0; i < engine.platforms.length; i++) {
+      const p = engine.platforms[i];
+      if (!p.fragile || p.state === "shattered") {
+        continue;
+      }
+
+      updatePlayerGlassInteraction(p, dt);
+      if (p.state !== "shattered") {
+        updateShadowGlassInteraction(p, dt);
+      }
+
+      if (p.state === "cracking") {
+        p.shakePhase += dt * 42;
+      }
+    }
+
+    // Update falling glass fragments with gravity, rotation, and cleanup.
+    for (let i = engine.glassFragments.length - 1; i >= 0; i--) {
+      const frag = engine.glassFragments[i];
+      frag.life += dt;
+      if (frag.life >= frag.maxLife || frag.y > CONFIG.WORLD_HEIGHT + 60) {
+        engine.glassFragments.splice(i, 1);
+        continue;
+      }
+
+      frag.vy += GLASS_CONFIG.FRAGMENT_GRAVITY * dt;
+      frag.x += frag.vx * dt;
+      frag.y += frag.vy * dt;
+      frag.angle += frag.angularVel * dt;
+    }
+
+    // Update burst sparks from shattering glass and prune expired particles.
+    for (let i = engine.glassSparks.length - 1; i >= 0; i--) {
+      const sp = engine.glassSparks[i];
+      sp.life += dt;
+      if (sp.life >= sp.maxLife) {
+        engine.glassSparks.splice(i, 1);
+        continue;
+      }
+
+      sp.vy += 520 * dt;
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+    }
+  }
+
+  /**
    * Initializes canvas, listeners, initial state, and starts the loop.
    */
   function init() {
@@ -2281,6 +2609,7 @@
     }
 
     resizeCanvas();
+    createPlatforms();
     createAtmosphericParticles();
     createPantographs();
     createBlueprint();
@@ -2363,6 +2692,7 @@
     updatePlayer(dt);
     updateShadowReplay(dt);
     updateShadowInteractions(dt);
+    updateGlassSystem(dt);
     updateBlueprint(dt);
   }
 
@@ -2719,24 +3049,82 @@
   }
 
   /**
-   * Draws a single volcanic-glass obsidian platform with conchoidal facets,
-   * specular glass sheen, cyan-blue top rim, and warm lava under-bounce.
+   * Draws progressive glowing fracture lines across a cracking fragile glass platform.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {object} p
+   */
+  function renderPlatformCracks(ctx, p) {
+    if (!p.fragile || !p.cracks || p.crackProgress <= 0.01) {
+      return;
+    }
+
+    const stress = Math.min(1, p.crackProgress);
+    const r = Math.round(132 + stress * 123);
+    const g = Math.round(238 - stress * 72);
+    const b = Math.round(255 - stress * 175);
+
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    for (let i = 0; i < p.cracks.length; i++) {
+      const crack = p.cracks[i];
+      if (stress < crack.threshold) {
+        continue;
+      }
+
+      const localProgress = Math.min(1, (stress - crack.threshold) / 0.28);
+      const pts = crack.points;
+      ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${0.55 + localProgress * 0.4})`;
+      ctx.lineWidth = 1.6 + stress * 0.9;
+      ctx.beginPath();
+      ctx.moveTo(p.x + pts[0][0], p.y + pts[0][1]);
+      for (let k = 1; k < pts.length; k++) {
+        const prev = pts[k - 1];
+        const curr = pts[k];
+        const segT = k === pts.length - 1 ? localProgress : 1;
+        ctx.lineTo(
+          p.x + prev[0] + (curr[0] - prev[0]) * segT,
+          p.y + prev[1] + (curr[1] - prev[1]) * segT
+        );
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Draws a single volcanic-glass obsidian platform (solid or fragile crystalline glass)
+   * with conchoidal facets, specular glass sheen, cyan-blue top rim, and crack effects.
    * @param {CanvasRenderingContext2D} ctx
    * @param {object} p
    */
   function renderSinglePlatform(ctx, p) {
+    if (p.state === "shattered") {
+      return;
+    }
+
+    const jitterX = p.state === "cracking" ? Math.sin(p.shakePhase) * (1.4 * p.crackProgress) : 0;
+    const jitterY = p.state === "cracking" ? Math.cos(p.shakePhase * 1.3) * (0.9 * p.crackProgress) : 0;
+
     ctx.save();
+    ctx.translate(jitterX, jitterY);
 
     // Soft cast shadow underneath the platform.
-    ctx.fillStyle = "rgba(3, 3, 6, 0.65)";
+    ctx.fillStyle = p.fragile ? "rgba(6, 16, 28, 0.45)" : "rgba(3, 3, 6, 0.65)";
     ctx.fillRect(p.x + 8, p.y + p.h - 2, p.w - 16, 12);
 
-    // Base obsidian body fill.
+    // Base obsidian or translucent fragile crystalline body fill.
     tracePlatformPolygon(ctx, p);
     const bodyGrad = ctx.createLinearGradient(p.x, p.y, p.x, p.y + p.h + 10);
-    bodyGrad.addColorStop(0, PALETTE.obsidianTop);
-    bodyGrad.addColorStop(0.45, PALETTE.obsidianMid);
-    bodyGrad.addColorStop(1, PALETTE.obsidianDeep);
+    if (p.fragile) {
+      bodyGrad.addColorStop(0, "rgba(38, 86, 124, 0.82)");
+      bodyGrad.addColorStop(0.5, "rgba(18, 42, 68, 0.84)");
+      bodyGrad.addColorStop(1, "rgba(10, 22, 38, 0.88)");
+    } else {
+      bodyGrad.addColorStop(0, PALETTE.obsidianTop);
+      bodyGrad.addColorStop(0.45, PALETTE.obsidianMid);
+      bodyGrad.addColorStop(1, PALETTE.obsidianDeep);
+    }
     ctx.fillStyle = bodyGrad;
     ctx.fill();
 
@@ -2748,9 +3136,9 @@
     // Internal angular glass fracture facets.
     for (let i = 0; i < p.facets.length; i++) {
       const f = p.facets[i];
-      ctx.fillStyle = i % 2 === 0
-        ? "rgba(54, 178, 224, 0.11)"
-        : "rgba(18, 22, 36, 0.55)";
+      ctx.fillStyle = p.fragile
+        ? (i % 2 === 0 ? "rgba(128, 236, 255, 0.22)" : "rgba(44, 126, 178, 0.28)")
+        : (i % 2 === 0 ? "rgba(54, 178, 224, 0.11)" : "rgba(18, 22, 36, 0.55)");
       ctx.beginPath();
       ctx.moveTo(p.x + f[0] * p.w, p.y + f[1] * p.h);
       ctx.lineTo(p.x + f[2] * p.w, p.y + f[3] * p.h);
@@ -2758,7 +3146,7 @@
       ctx.closePath();
       ctx.fill();
 
-      ctx.strokeStyle = "rgba(120, 226, 255, 0.18)";
+      ctx.strokeStyle = p.fragile ? "rgba(164, 244, 255, 0.42)" : "rgba(120, 226, 255, 0.18)";
       ctx.lineWidth = 1;
       ctx.stroke();
     }
@@ -2766,12 +3154,30 @@
     // Diagonal glassy specular bands across the obsidian surface.
     const sheenGrad = ctx.createLinearGradient(p.x, p.y, p.x + p.w * 0.7, p.y + p.h);
     sheenGrad.addColorStop(0, "rgba(130, 232, 255, 0)");
-    sheenGrad.addColorStop(0.44, "rgba(130, 232, 255, 0.08)");
-    sheenGrad.addColorStop(0.5, "rgba(210, 248, 255, 0.16)");
-    sheenGrad.addColorStop(0.56, "rgba(130, 232, 255, 0.05)");
+    sheenGrad.addColorStop(0.44, p.fragile ? "rgba(170, 246, 255, 0.18)" : "rgba(130, 232, 255, 0.08)");
+    sheenGrad.addColorStop(0.5, p.fragile ? "rgba(232, 252, 255, 0.34)" : "rgba(210, 248, 255, 0.16)");
+    sheenGrad.addColorStop(0.56, p.fragile ? "rgba(170, 246, 255, 0.12)" : "rgba(130, 232, 255, 0.05)");
     sheenGrad.addColorStop(1, "rgba(130, 232, 255, 0)");
     ctx.fillStyle = sheenGrad;
     ctx.fillRect(p.x, p.y, p.w, p.h + 12);
+
+    // Subtle cleavage plane diamond markings distinguishing fragile glass.
+    if (p.fragile) {
+      ctx.strokeStyle = "rgba(156, 242, 255, 0.34)";
+      ctx.lineWidth = 1;
+      for (let d = 0.25; d <= 0.76; d += 0.25) {
+        const dx = p.x + p.w * d;
+        const dy = p.y + p.h * 0.48;
+        ctx.beginPath();
+        ctx.moveTo(dx, dy - 7);
+        ctx.lineTo(dx + 7, dy);
+        ctx.lineTo(dx, dy + 7);
+        ctx.lineTo(dx - 7, dy);
+        ctx.closePath();
+        ctx.stroke();
+      }
+      renderPlatformCracks(ctx, p);
+    }
 
     // Subtle warm molten underglow reflected onto the lower fractured edge.
     const lavaBounce = ctx.createLinearGradient(0, p.y + p.h * 0.45, 0, p.y + p.h + 10);
@@ -2782,20 +3188,30 @@
 
     ctx.restore();
 
-    // Subtle dark vitric outline around the full stone.
+    // Outer vitric outline.
     tracePlatformPolygon(ctx, p);
-    ctx.strokeStyle = "rgba(12, 14, 22, 0.9)";
+    ctx.strokeStyle = p.fragile ? "rgba(104, 224, 255, 0.65)" : "rgba(12, 14, 22, 0.9)";
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
-    // Crisp cyan-blue bevel highlight along the walkable obsidian top surface.
+    // Crisp cyan-blue (or stress-amber when cracking) bevel highlight along top surface.
     const topGlow = ctx.createLinearGradient(p.x, 0, p.x + p.w, 0);
-    topGlow.addColorStop(0, "rgba(56, 198, 244, 0.25)");
-    topGlow.addColorStop(0.5, PALETTE.cyanGlow);
-    topGlow.addColorStop(1, "rgba(56, 198, 244, 0.25)");
+    if (p.fragile && p.state === "cracking") {
+      topGlow.addColorStop(0, "rgba(255, 168, 72, 0.55)");
+      topGlow.addColorStop(0.5, "#ffe4a8");
+      topGlow.addColorStop(1, "rgba(255, 168, 72, 0.55)");
+    } else if (p.fragile) {
+      topGlow.addColorStop(0, "rgba(116, 238, 255, 0.5)");
+      topGlow.addColorStop(0.5, "#d8fbff");
+      topGlow.addColorStop(1, "rgba(116, 238, 255, 0.5)");
+    } else {
+      topGlow.addColorStop(0, "rgba(56, 198, 244, 0.25)");
+      topGlow.addColorStop(0.5, PALETTE.cyanGlow);
+      topGlow.addColorStop(1, "rgba(56, 198, 244, 0.25)");
+    }
 
     ctx.strokeStyle = topGlow;
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = p.fragile ? 2.5 : 2.2;
     ctx.beginPath();
     ctx.moveTo(p.x + p.bevel * 0.3, p.y + 4);
     ctx.lineTo(p.x + p.bevel, p.y + 1);
@@ -2807,12 +3223,13 @@
   }
 
   /**
-   * Draws all obsidian quarry platforms.
+   * Draws all intact and cracking obsidian quarry platforms.
    * @param {CanvasRenderingContext2D} ctx
    */
   function renderObsidianPlatforms(ctx) {
-    for (let i = 0; i < QUARRY_PLATFORMS.length; i++) {
-      renderSinglePlatform(ctx, QUARRY_PLATFORMS[i]);
+    const sourcePlatforms = engine.platforms.length > 0 ? engine.platforms : QUARRY_PLATFORMS;
+    for (let i = 0; i < sourcePlatforms.length; i++) {
+      renderSinglePlatform(ctx, sourcePlatforms[i]);
     }
   }
 
@@ -2920,9 +3337,13 @@
       ctx.fill();
     }
 
-    // Periodic star-like glints on obsidian platform top edges.
+    // Periodic star-like glints on intact obsidian platform top edges.
     for (let i = 0; i < engine.glints.length; i++) {
       const glint = engine.glints[i];
+      const host = engine.platforms.find((p) => p.id === glint.platformId);
+      if (host && host.state === "shattered") {
+        continue;
+      }
       const wave = Math.max(0, Math.sin(glint.phase));
       const intensity = Math.pow(wave, 8);
       if (intensity < 0.05) {
@@ -4429,6 +4850,62 @@
   }
 
   /**
+   * Draws tumbling shattered obsidian glass fragments and glowing burst sparks.
+   * @param {CanvasRenderingContext2D} ctx
+   */
+  function renderGlassFragmentsAndSparks(ctx) {
+    if (engine.glassFragments.length === 0 && engine.glassSparks.length === 0) {
+      return;
+    }
+
+    ctx.save();
+
+    for (let i = 0; i < engine.glassFragments.length; i++) {
+      const frag = engine.glassFragments[i];
+      const fade = Math.max(0, 1 - frag.life / frag.maxLife);
+      if (fade <= 0.02) {
+        continue;
+      }
+
+      ctx.save();
+      ctx.translate(frag.x, frag.y);
+      ctx.rotate(frag.angle);
+      ctx.globalAlpha = fade;
+
+      ctx.fillStyle = frag.isBrightShard
+        ? "rgba(44, 102, 146, 0.86)"
+        : "rgba(16, 30, 52, 0.9)";
+      ctx.strokeStyle = frag.isBrightShard ? "#b8f6ff" : "#56d6ff";
+      ctx.lineWidth = 1.25;
+
+      ctx.beginPath();
+      const verts = frag.vertices;
+      ctx.moveTo(verts[0][0], verts[0][1]);
+      for (let v = 1; v < verts.length; v++) {
+        ctx.lineTo(verts[v][0], verts[v][1]);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.restore();
+    }
+
+    for (let i = 0; i < engine.glassSparks.length; i++) {
+      const sp = engine.glassSparks[i];
+      const fade = Math.max(0, 1 - sp.life / sp.maxLife);
+      ctx.fillStyle = sp.isCyan
+        ? `rgba(148, 246, 255, ${0.9 * fade})`
+        : `rgba(255, 178, 86, ${0.85 * fade})`;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, sp.radius * fade + 0.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  /**
    * Renders the full volcanic glass quarry environment across background and world layers.
    * @param {CanvasRenderingContext2D} ctx
    * @param {number} width
@@ -4453,6 +4930,7 @@
     renderLavaFissures(ctx);
     renderShadowHazardZones(ctx);
     renderObsidianPlatforms(ctx);
+    renderGlassFragmentsAndSparks(ctx);
     renderShadowMechanisms(ctx);
     renderPantographs(ctx);
     renderShadowTrail(ctx);
@@ -5273,7 +5751,18 @@
             gateHoldTimer: engine.shadowWorld.gate.holdTimer,
             relayActivated: engine.shadowWorld.relay.activated
           }
-        : null
+        : null,
+    getGlassState: () => ({
+      platforms: engine.platforms.map((p) => ({
+        id: p.id,
+        fragile: p.fragile,
+        state: p.state,
+        crackProgress: p.crackProgress,
+        shatteredBy: p.shatteredBy
+      })),
+      fragmentCount: engine.glassFragments.length,
+      sparkCount: engine.glassSparks.length
+    })
   });
 
   if (document.readyState === "loading") {
