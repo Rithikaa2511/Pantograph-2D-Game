@@ -50,21 +50,24 @@
     platformId: "west-shelf",
     offsetX: 114,
     width: 34,
-    height: 54
+    height: 54,
+    colliderWidth: 22,
+    colliderHeight: 50
   });
 
   const PLAYER_PHYSICS = Object.freeze({
-    MAX_SPEED: 310,
-    GROUND_ACCEL: 2100,
-    GROUND_DECEL: 2400,
-    AIR_ACCEL: 1500,
+    MAX_SPEED: 340,
+    GROUND_ACCEL: 2200,
+    GROUND_DECEL: 2500,
+    AIR_ACCEL: 1550,
     AIR_DECEL: 900,
     GRAVITY: 1500,
-    JUMP_VELOCITY: -620,
-    MAX_FALL_SPEED: 900,
-    BOUND_LEFT: 94,
-    BOUND_RIGHT: 1186,
-    BOUND_TOP: 62
+    JUMP_VELOCITY: -690,
+    MAX_FALL_SPEED: 920,
+    BOUND_LEFT: 78,
+    BOUND_RIGHT: 1202,
+    BOUND_TOP: 12,
+    WORLD_GROUND_Y: 660
   });
 
   // Single-screen quarry geometry defined in 1280x720 virtual world coordinates.
@@ -438,9 +441,12 @@
       vy: 0,
       width: PLAYER_SPAWN.width,
       height: PLAYER_SPAWN.height,
+      colliderWidth: PLAYER_SPAWN.colliderWidth,
+      colliderHeight: PLAYER_SPAWN.colliderHeight,
       facing: 1,
       onGround: true,
-      groundY: startY,
+      standingPlatformId: platform.id,
+      shadowY: startY,
       anim: {
         state: "idle",
         timer: 0,
@@ -452,6 +458,58 @@
         blinkProgress: 0
       }
     };
+  }
+
+  /**
+   * Returns the player's axis-aligned collision box in world coordinates.
+   * @param {object} player
+   * @returns {{x: number, y: number, w: number, h: number, halfW: number}}
+   */
+  function getPlayerCollider(player) {
+    const halfW = player.colliderWidth * 0.5;
+    return {
+      x: player.x - halfW,
+      y: player.y - player.colliderHeight,
+      w: player.colliderWidth,
+      h: player.colliderHeight,
+      halfW
+    };
+  }
+
+  /**
+   * Returns solid environment colliders for physics resolution.
+   * Structured as a single source so future pantograph structures can plug in cleanly.
+   * @returns {Array<{id: string, x: number, y: number, w: number, h: number, type: string}>}
+   */
+  function getEnvironmentColliders() {
+    const colliders = [];
+    for (let i = 0; i < QUARRY_PLATFORMS.length; i++) {
+      const p = QUARRY_PLATFORMS[i];
+      colliders.push({
+        id: p.id,
+        x: p.x,
+        y: p.y,
+        w: p.w,
+        h: p.h,
+        type: "platform"
+      });
+    }
+    return colliders;
+  }
+
+  /**
+   * Strict AABB overlap check between two rectangles.
+   * @param {{x: number, y: number, w: number, h: number}} a
+   * @param {{x: number, y: number, w: number, h: number}} b
+   * @returns {boolean}
+   */
+  function rectsOverlap(a, b) {
+    return (
+      a.x < b.x + b.w &&
+      a.x + a.w > b.x &&
+      a.y < b.y + b.h &&
+      a.y + a.h > b.y
+    );
   }
 
   /**
@@ -489,8 +547,63 @@
   }
 
   /**
-   * Applies jump impulse and gravity integration.
-   * Vertical climbing via W / Up Arrow is reserved for pantograph/climbable structures in later phases.
+   * Resolves horizontal world boundaries and solid platform side collisions.
+   * @param {object} player
+   * @param {number} prevX
+   * @param {Array} colliders
+   */
+  function resolveHorizontalCollisions(player, prevX, colliders) {
+    const halfW = player.colliderWidth * 0.5;
+    const minX = PLAYER_PHYSICS.BOUND_LEFT + halfW;
+    const maxX = PLAYER_PHYSICS.BOUND_RIGHT - halfW;
+
+    if (player.x < minX) {
+      player.x = minX;
+      if (player.vx < 0) {
+        player.vx = 0;
+      }
+    } else if (player.x > maxX) {
+      player.x = maxX;
+      if (player.vx > 0) {
+        player.vx = 0;
+      }
+    }
+
+    for (let i = 0; i < colliders.length; i++) {
+      const c = colliders[i];
+      const box = getPlayerCollider(player);
+      const verticalOverlap = Math.min(box.y + box.h, c.y + c.h) - Math.max(box.y, c.y);
+
+      if (verticalOverlap <= 0.5 || !rectsOverlap(box, c)) {
+        continue;
+      }
+
+      if (prevX + halfW <= c.x + 0.5 || (player.vx > 0 && prevX < c.x + c.w * 0.5)) {
+        player.x = c.x - halfW;
+        if (player.vx > 0) {
+          player.vx = 0;
+        }
+      } else if (prevX - halfW >= c.x + c.w - 0.5 || (player.vx < 0 && prevX > c.x + c.w * 0.5)) {
+        player.x = c.x + c.w + halfW;
+        if (player.vx < 0) {
+          player.vx = 0;
+        }
+      } else {
+        const pushLeft = (box.x + box.w) - c.x;
+        const pushRight = (c.x + c.w) - box.x;
+        if (pushLeft <= pushRight) {
+          player.x = c.x - halfW;
+        } else {
+          player.x = c.x + c.w + halfW;
+        }
+        player.vx = 0;
+      }
+    }
+  }
+
+  /**
+   * Applies jump impulse (only when grounded) and gravity integration.
+   * Vertical climbing via W / Up Arrow is reserved for pantograph structures in later phases.
    * @param {object} player
    * @param {number} dt
    */
@@ -498,6 +611,7 @@
     if (engine.input.jumpBuffered && player.onGround) {
       player.vy = PLAYER_PHYSICS.JUMP_VELOCITY;
       player.onGround = false;
+      player.standingPlatformId = null;
     }
     engine.input.jumpBuffered = false;
 
@@ -507,37 +621,84 @@
   }
 
   /**
-   * Constrains player within horizontal/top quarry bounds and Phase 4 ground floor.
-   * Structured as a standalone pass ready for Phase 5 platform collision resolution.
+   * Resolves vertical platform top/bottom collisions, top ceiling bound, and world ground floor.
    * @param {object} player
+   * @param {number} prevY
+   * @param {Array} colliders
    */
-  function constrainPlayerToBounds(player) {
-    if (player.x < PLAYER_PHYSICS.BOUND_LEFT) {
-      player.x = PLAYER_PHYSICS.BOUND_LEFT;
-      if (player.vx < 0) {
-        player.vx = 0;
-      }
-    } else if (player.x > PLAYER_PHYSICS.BOUND_RIGHT) {
-      player.x = PLAYER_PHYSICS.BOUND_RIGHT;
-      if (player.vx > 0) {
-        player.vx = 0;
-      }
-    }
+  function resolveVerticalCollisions(player, prevY, colliders) {
+    player.onGround = false;
+    player.standingPlatformId = null;
 
-    if (player.y < PLAYER_PHYSICS.BOUND_TOP) {
-      player.y = PLAYER_PHYSICS.BOUND_TOP;
+    const minY = PLAYER_PHYSICS.BOUND_TOP + player.colliderHeight;
+    if (player.y < minY) {
+      player.y = minY;
       if (player.vy < 0) {
         player.vy = 0;
       }
     }
 
-    if (player.y >= player.groundY) {
-      player.y = player.groundY;
+    const prevTop = prevY - player.colliderHeight;
+
+    for (let i = 0; i < colliders.length; i++) {
+      const c = colliders[i];
+      const box = getPlayerCollider(player);
+      const horizontalOverlap = Math.min(box.x + box.w, c.x + c.w) - Math.max(box.x, c.x);
+
+      if (horizontalOverlap <= 0.5 || !rectsOverlap(box, c)) {
+        continue;
+      }
+
+      if (player.vy >= 0 && prevY <= c.y + 1) {
+        player.y = c.y;
+        player.vy = 0;
+        player.onGround = true;
+        player.standingPlatformId = c.id;
+      } else if (player.vy < 0 && prevTop >= c.y + c.h - 1) {
+        player.y = c.y + c.h + player.colliderHeight;
+        player.vy = 0;
+      } else {
+        const overlapTop = (box.y + box.h) - c.y;
+        const overlapBottom = (c.y + c.h) - box.y;
+        if (overlapTop <= overlapBottom) {
+          player.y = c.y;
+          player.vy = Math.min(0, player.vy);
+          player.onGround = true;
+          player.standingPlatformId = c.id;
+        } else {
+          player.y = c.y + c.h + player.colliderHeight;
+          player.vy = Math.max(0, player.vy);
+        }
+      }
+    }
+
+    if (player.y >= PLAYER_PHYSICS.WORLD_GROUND_Y) {
+      player.y = PLAYER_PHYSICS.WORLD_GROUND_Y;
       player.vy = 0;
       player.onGround = true;
-    } else {
-      player.onGround = false;
+      player.standingPlatformId = "quarry-ground";
     }
+  }
+
+  /**
+   * Finds the highest solid surface Y at or below the player for ground shadow projection.
+   * @param {object} player
+   * @param {Array} colliders
+   * @returns {number}
+   */
+  function findGroundSurfaceBelow(player, colliders) {
+    let surfaceY = PLAYER_PHYSICS.WORLD_GROUND_Y;
+    const halfW = player.colliderWidth * 0.5;
+    const left = player.x - halfW;
+    const right = player.x + halfW;
+
+    for (let i = 0; i < colliders.length; i++) {
+      const c = colliders[i];
+      if (right > c.x && left < c.x + c.w && c.y >= player.y - 0.5) {
+        surfaceY = Math.min(surfaceY, c.y);
+      }
+    }
+    return surfaceY;
   }
 
   /**
@@ -580,7 +741,7 @@
   }
 
   /**
-   * Updates player movement, gravity, world clamping, and animation state.
+   * Updates player movement, gravity, platform/ground/side collisions, and animation state.
    * @param {number} dt
    */
   function updatePlayer(dt) {
@@ -597,10 +758,16 @@
     player.prevX = player.x;
     player.prevY = player.y;
 
+    const colliders = getEnvironmentColliders();
     const moveDir = (engine.input.right ? 1 : 0) - (engine.input.left ? 1 : 0);
+
     applyHorizontalMovement(player, moveDir, dt);
+    resolveHorizontalCollisions(player, player.prevX, colliders);
+
     applyVerticalMovement(player, dt);
-    constrainPlayerToBounds(player);
+    resolveVerticalCollisions(player, player.prevY, colliders);
+
+    player.shadowY = findGroundSurfaceBelow(player, colliders);
     updatePlayerAnimation(player, dt);
   }
 
@@ -1329,7 +1496,7 @@
       armSwingX = player.vy < 0 ? 1.8 : -1.5;
     }
 
-    const heightAboveGround = Math.max(0, player.groundY - player.y);
+    const heightAboveGround = Math.max(0, player.shadowY - player.y);
 
     return {
       breathY: breath * 1.35 * (1 - stride * 0.65) + walkBounce,
@@ -1874,10 +2041,13 @@
             vx: engine.player.vx,
             vy: engine.player.vy,
             onGround: engine.player.onGround,
+            standingPlatformId: engine.player.standingPlatformId,
+            shadowY: engine.player.shadowY,
             facing: engine.player.facing,
             animState: engine.player.anim.state
           }
-        : null
+        : null,
+    getColliders: getEnvironmentColliders
   });
 
   if (document.readyState === "loading") {
