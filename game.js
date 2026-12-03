@@ -17,6 +17,9 @@
     SPARK_COUNT: 28,
     ASH_MOTE_COUNT: 30,
     GLINT_COUNT: 12,
+    SHADOW_DELAY_SECONDS: 3,
+    SHADOW_TRAIL_SECONDS: 1.5,
+    SHADOW_SAMPLE_INTERVAL: 0.015,
     TITLE_TEXT: "OBSIDIAN PANTOGRAPH"
   });
 
@@ -56,7 +59,68 @@
     blueprintGridMajor: "rgba(78, 218, 255, 0.24)",
     blueprintLineGlow: "rgba(66, 216, 255, 0.35)",
     blueprintLineCore: "#9cf2ff",
-    blueprintLabel: "#c8f4ff"
+    blueprintLabel: "#c8f4ff",
+    shadowTrailGlow: "rgba(156, 86, 255, 0.45)",
+    shadowTrailCore: "rgba(116, 228, 255, 0.68)"
+  });
+
+  const CHARACTER_THEMES = Object.freeze({
+    PLAYER: {
+      isShadow: false,
+      cloakTop: PALETTE.playerCloakTop,
+      cloakMid: PALETTE.playerCloakMid,
+      cloakDark: PALETTE.playerCloakDark,
+      suitTop: "#1d2233",
+      suitBottom: "#0d0f18",
+      hoodTop: "#272e44",
+      hoodMid: "#141826",
+      hoodBottom: "#090b12",
+      rimCool: "rgba(116, 226, 255, 0.52)",
+      rimHood: "rgba(130, 236, 255, 0.68)",
+      rimWarm: "rgba(255, 134, 58, 0.3)",
+      visorOuter: PALETTE.playerTrim,
+      visorInner: PALETTE.playerTrimBright,
+      visorBloom: "92, 232, 255",
+      coreGlow: "120, 240, 255",
+      coreDiamond: PALETTE.playerTrimBright,
+      groundGlow: "78, 224, 255",
+      brass: PALETTE.playerBrass,
+      bootRear: "#0c0e17",
+      bootFrontTop: "#1c2132",
+      bootFrontBottom: "#0d1019",
+      armFill: "#161a28",
+      armRearFill: "#101420",
+      packFill: "#10131e",
+      packStroke: "rgba(110, 220, 255, 0.32)"
+    },
+    SHADOW: {
+      isShadow: true,
+      cloakTop: "rgba(38, 20, 68, 0.84)",
+      cloakMid: "rgba(22, 12, 42, 0.84)",
+      cloakDark: "rgba(10, 6, 22, 0.88)",
+      suitTop: "rgba(32, 18, 56, 0.84)",
+      suitBottom: "rgba(12, 8, 26, 0.86)",
+      hoodTop: "rgba(52, 28, 92, 0.88)",
+      hoodMid: "rgba(26, 14, 50, 0.88)",
+      hoodBottom: "rgba(12, 7, 24, 0.9)",
+      rimCool: "rgba(182, 114, 255, 0.88)",
+      rimHood: "rgba(130, 234, 255, 0.9)",
+      rimWarm: "rgba(112, 228, 255, 0.55)",
+      visorOuter: "#c47dff",
+      visorInner: "#eef6ff",
+      visorBloom: "184, 114, 255",
+      coreGlow: "178, 108, 255",
+      coreDiamond: "#a8f4ff",
+      groundGlow: "168, 98, 255",
+      brass: "rgba(142, 194, 255, 0.75)",
+      bootRear: "rgba(18, 10, 34, 0.82)",
+      bootFrontTop: "rgba(36, 22, 62, 0.86)",
+      bootFrontBottom: "rgba(16, 9, 30, 0.88)",
+      armFill: "rgba(30, 18, 54, 0.85)",
+      armRearFill: "rgba(20, 12, 38, 0.82)",
+      packFill: "rgba(22, 14, 42, 0.84)",
+      packStroke: "rgba(176, 112, 255, 0.55)"
+    }
   });
 
   const PLAYER_SPAWN = Object.freeze({
@@ -302,6 +366,7 @@
     pantographs: [],
     blueprint: null,
     player: null,
+    shadow: null,
     input: {
       left: false,
       right: false,
@@ -1734,6 +1799,225 @@
   }
 
   /**
+   * Captures a compact timestamped snapshot of the player's current motion and animation state.
+   * @param {object} player
+   * @param {number} time
+   * @returns {object}
+   */
+  function createShadowSnapshot(player, time) {
+    return {
+      time,
+      x: player.x,
+      y: player.y,
+      vx: player.vx,
+      vy: player.vy,
+      facing: player.facing,
+      onGround: player.onGround,
+      shadowY: player.shadowY,
+      animState: player.anim.state,
+      walkPhase: player.anim.walkPhase,
+      climbPhase: player.anim.climbPhase,
+      climbTilt: player.anim.climbTilt,
+      stride: player.anim.stride
+    };
+  }
+
+  /**
+   * Initializes the 3-second delayed shadow replay state and history buffer.
+   */
+  function createShadowReplay() {
+    const player = engine.player;
+    const initial = player
+      ? createShadowSnapshot(player, 0)
+      : {
+          time: 0,
+          x: 192,
+          y: 500,
+          vx: 0,
+          vy: 0,
+          facing: 1,
+          onGround: true,
+          shadowY: 500,
+          animState: "idle",
+          walkPhase: 0,
+          climbPhase: 0,
+          climbTilt: 0,
+          stride: 0
+        };
+
+    engine.shadow = {
+      clock: 0,
+      lastSampleTime: 0,
+      delaySeconds: CONFIG.SHADOW_DELAY_SECONDS,
+      remainingDelay: CONFIG.SHADOW_DELAY_SECONDS,
+      active: false,
+      opacity: 0.25,
+      x: initial.x,
+      y: initial.y,
+      vx: initial.vx,
+      vy: initial.vy,
+      facing: initial.facing,
+      onGround: initial.onGround,
+      shadowY: initial.shadowY,
+      climb: null,
+      history: [initial],
+      headIndex: 0,
+      anim: {
+        state: initial.animState,
+        timer: 0,
+        breathPhase: 0,
+        walkPhase: initial.walkPhase,
+        climbPhase: initial.climbPhase,
+        climbTilt: initial.climbTilt,
+        stride: initial.stride,
+        glowPulse: 1,
+        blinkProgress: 0
+      }
+    };
+  }
+
+  /**
+   * Linearly interpolates between a and b by t in [0, 1].
+   * @param {number} a
+   * @param {number} b
+   * @param {number} t
+   * @returns {number}
+   */
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  /**
+   * Interpolates recorded movement snapshots at targetTime using binary search.
+   * @param {object} shadow
+   * @param {number} targetTime
+   * @returns {object}
+   */
+  function sampleShadowHistory(shadow, targetTime) {
+    const history = shadow.history;
+    const start = shadow.headIndex;
+    const end = history.length - 1;
+
+    if (start >= end || targetTime <= history[start].time) {
+      return history[start];
+    }
+    if (targetTime >= history[end].time) {
+      return history[end];
+    }
+
+    let lo = start;
+    let hi = end;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (history[mid].time <= targetTime) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+
+    const a = history[lo];
+    const b = history[hi];
+    const span = b.time - a.time;
+    const alpha = span > 0 ? Math.max(0, Math.min(1, (targetTime - a.time) / span)) : 0;
+
+    return {
+      time: targetTime,
+      x: lerp(a.x, b.x, alpha),
+      y: lerp(a.y, b.y, alpha),
+      vx: lerp(a.vx, b.vx, alpha),
+      vy: lerp(a.vy, b.vy, alpha),
+      facing: alpha < 0.5 ? a.facing : b.facing,
+      onGround: alpha < 0.5 ? a.onGround : b.onGround,
+      shadowY: lerp(a.shadowY, b.shadowY, alpha),
+      animState: alpha < 0.5 ? a.animState : b.animState,
+      walkPhase: lerp(a.walkPhase, b.walkPhase, alpha),
+      climbPhase: lerp(a.climbPhase, b.climbPhase, alpha),
+      climbTilt: lerp(a.climbTilt, b.climbTilt, alpha),
+      stride: lerp(a.stride, b.stride, alpha)
+    };
+  }
+
+  /**
+   * Prunes movement history older than the active shadow trail window to bound memory.
+   * @param {object} shadow
+   * @param {number} pruneCutoffTime
+   */
+  function pruneShadowHistory(shadow, pruneCutoffTime) {
+    const history = shadow.history;
+    while (shadow.headIndex + 1 < history.length && history[shadow.headIndex + 1].time <= pruneCutoffTime) {
+      shadow.headIndex += 1;
+    }
+
+    if (shadow.headIndex >= 64) {
+      shadow.history = history.slice(shadow.headIndex);
+      shadow.headIndex = 0;
+    }
+  }
+
+  /**
+   * Records player movement with elapsed timestamps and replays the shadow exactly 3 seconds behind.
+   * @param {number} dt
+   */
+  function updateShadowReplay(dt) {
+    const shadow = engine.shadow;
+    const player = engine.player;
+    if (!shadow || !player) {
+      return;
+    }
+
+    if (engine.state.current === GAME_STATES.BOOT || engine.state.current === GAME_STATES.PAUSED) {
+      return;
+    }
+
+    shadow.clock += dt;
+    shadow.anim.timer += dt;
+    shadow.anim.breathPhase += dt * 2.3;
+    shadow.anim.glowPulse = 0.78 + 0.22 * Math.sin(shadow.anim.timer * 3.6);
+
+    const last = shadow.history[shadow.history.length - 1];
+    const stateChanged =
+      !last ||
+      last.animState !== player.anim.state ||
+      last.facing !== player.facing;
+
+    if (stateChanged || shadow.clock - shadow.lastSampleTime >= CONFIG.SHADOW_SAMPLE_INTERVAL) {
+      shadow.history.push(createShadowSnapshot(player, shadow.clock));
+      shadow.lastSampleTime = shadow.clock;
+    }
+
+    const targetTime = shadow.clock - shadow.delaySeconds;
+    if (targetTime < 0) {
+      shadow.active = false;
+      shadow.remainingDelay = Math.max(0, -targetTime);
+      shadow.opacity = 0.26 + 0.34 * (1 - shadow.remainingDelay / shadow.delaySeconds);
+      return;
+    }
+
+    shadow.active = true;
+    shadow.remainingDelay = 0;
+    shadow.opacity = moveToward(shadow.opacity, 0.9, dt * 3.2);
+
+    const sample = sampleShadowHistory(shadow, targetTime);
+    shadow.x = sample.x;
+    shadow.y = sample.y;
+    shadow.vx = sample.vx;
+    shadow.vy = sample.vy;
+    shadow.facing = sample.facing;
+    shadow.onGround = sample.onGround;
+    shadow.shadowY = sample.shadowY;
+    shadow.climb = sample.animState === "climb" ? { speed: 1 } : null;
+
+    shadow.anim.state = sample.animState;
+    shadow.anim.walkPhase = sample.walkPhase;
+    shadow.anim.climbPhase = sample.climbPhase;
+    shadow.anim.climbTilt = sample.climbTilt;
+    shadow.anim.stride = sample.stride;
+
+    pruneShadowHistory(shadow, targetTime - CONFIG.SHADOW_TRAIL_SECONDS);
+  }
+
+  /**
    * Initializes canvas, listeners, initial state, and starts the loop.
    */
   function init() {
@@ -1752,6 +2036,7 @@
     createPantographs();
     createBlueprint();
     createPlayer();
+    createShadowReplay();
     setupInputListeners();
     window.addEventListener("resize", resizeCanvas);
 
@@ -1826,6 +2111,7 @@
 
     updatePantographs(dt);
     updatePlayer(dt);
+    updateShadowReplay(dt);
     updateBlueprint(dt);
   }
 
@@ -2502,11 +2788,12 @@
   }
 
   /**
-   * Draws the contact shadow and subtle vitric reflection on the ground beneath the player.
+   * Draws the contact shadow and subtle vitric reflection on the ground beneath a character.
    * @param {CanvasRenderingContext2D} ctx
    * @param {object} pose
+   * @param {object} theme
    */
-  function renderPlayerGroundShadow(ctx, pose) {
+  function renderPlayerGroundShadow(ctx, pose, theme) {
     ctx.save();
     ctx.translate(0, pose.heightAboveGround);
     ctx.scale(pose.shadowScale, pose.shadowScale);
@@ -2520,10 +2807,10 @@
     ctx.ellipse(0, 1, 20, 5.5, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    const cyanGlow = ctx.createRadialGradient(0, 0, 1, 0, 0, 15);
-    cyanGlow.addColorStop(0, `rgba(78, 224, 255, ${0.24 * pose.glow * pose.shadowAlpha})`);
-    cyanGlow.addColorStop(1, "rgba(78, 224, 255, 0)");
-    ctx.fillStyle = cyanGlow;
+    const groundGlow = ctx.createRadialGradient(0, 0, 1, 0, 0, 15);
+    groundGlow.addColorStop(0, `rgba(${theme.groundGlow}, ${0.28 * pose.glow * pose.shadowAlpha})`);
+    groundGlow.addColorStop(1, `rgba(${theme.groundGlow}, 0)`);
+    ctx.fillStyle = groundGlow;
     ctx.beginPath();
     ctx.ellipse(0, 0.5, 15, 3.8, 0, 0, Math.PI * 2);
     ctx.fill();
@@ -2532,16 +2819,17 @@
   }
 
   /**
-   * Draws the surveyor's compact drafting satchel and crossed brass linkage pins.
+   * Draws the surveyor's compact drafting satchel and crossed linkage pins.
    * @param {CanvasRenderingContext2D} ctx
    * @param {object} pose
+   * @param {object} theme
    */
-  function renderPlayerPack(ctx, pose) {
+  function renderPlayerPack(ctx, pose, theme) {
     const by = pose.breathY * 0.8;
     ctx.save();
 
-    // Small crossed brass linkage rods extending from the drafting pack.
-    ctx.strokeStyle = PALETTE.playerBrass;
+    // Small crossed linkage rods extending from the drafting pack.
+    ctx.strokeStyle = theme.brass;
     ctx.lineWidth = 1.8;
     ctx.lineCap = "round";
     ctx.beginPath();
@@ -2552,14 +2840,14 @@
     ctx.stroke();
 
     // Glowing calibration node at linkage pivot.
-    ctx.fillStyle = `rgba(78, 224, 255, ${0.85 * pose.glow})`;
+    ctx.fillStyle = `rgba(${theme.groundGlow}, ${0.85 * pose.glow})`;
     ctx.beginPath();
     ctx.arc(-12, -39.5 + by, 1.8, 0, Math.PI * 2);
     ctx.fill();
 
     // Satchel housing.
-    ctx.fillStyle = "#10131e";
-    ctx.strokeStyle = "rgba(110, 220, 255, 0.32)";
+    ctx.fillStyle = theme.packFill;
+    ctx.strokeStyle = theme.packStroke;
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.roundRect(-14, -34 + by, 8, 15, 2.5);
@@ -2570,17 +2858,18 @@
   }
 
   /**
-   * Draws the character's armored boots with idle stance or walking/airborne stride.
+   * Draws the character's armored boots with idle stance, walking stride, or climbing pose.
    * @param {CanvasRenderingContext2D} ctx
    * @param {object} pose
+   * @param {object} theme
    */
-  function renderPlayerLegs(ctx, pose) {
+  function renderPlayerLegs(ctx, pose, theme) {
     ctx.save();
 
     // Rear leg.
     ctx.save();
     ctx.translate(pose.legRearX, pose.legRearY);
-    ctx.fillStyle = "#0c0e17";
+    ctx.fillStyle = theme.bootRear;
     ctx.beginPath();
     ctx.moveTo(-7, -15);
     ctx.lineTo(-1, -15);
@@ -2591,12 +2880,12 @@
     ctx.fill();
     ctx.restore();
 
-    // Front leg with subtle cyan boot trim.
+    // Front leg with subtle rim trim.
     ctx.save();
     ctx.translate(pose.legFrontX, pose.legFrontY);
     const legGrad = ctx.createLinearGradient(0, -15, 0, 0);
-    legGrad.addColorStop(0, "#1c2132");
-    legGrad.addColorStop(1, "#0d1019");
+    legGrad.addColorStop(0, theme.bootFrontTop);
+    legGrad.addColorStop(1, theme.bootFrontBottom);
     ctx.fillStyle = legGrad;
     ctx.beginPath();
     ctx.moveTo(1, -15);
@@ -2606,7 +2895,7 @@
     ctx.closePath();
     ctx.fill();
 
-    ctx.strokeStyle = "rgba(108, 224, 255, 0.45)";
+    ctx.strokeStyle = theme.rimCool;
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(2.5, -5.5);
@@ -2621,8 +2910,9 @@
    * Draws the dark explorer tunic, utility belt, flowing obsidian cloak, and glowing details.
    * @param {CanvasRenderingContext2D} ctx
    * @param {object} pose
+   * @param {object} theme
    */
-  function renderPlayerTorsoAndCloak(ctx, pose) {
+  function renderPlayerTorsoAndCloak(ctx, pose, theme) {
     const by = pose.breathY;
     const sway = pose.cloakSway;
 
@@ -2630,8 +2920,8 @@
 
     // Inner dark explorer tunic.
     const suitGrad = ctx.createLinearGradient(-8, -36 + by, 8, -14 + by);
-    suitGrad.addColorStop(0, "#1d2233");
-    suitGrad.addColorStop(1, "#0d0f18");
+    suitGrad.addColorStop(0, theme.suitTop);
+    suitGrad.addColorStop(1, theme.suitBottom);
     ctx.fillStyle = suitGrad;
     ctx.beginPath();
     ctx.moveTo(-7, -35 + by);
@@ -2641,17 +2931,17 @@
     ctx.closePath();
     ctx.fill();
 
-    // Utility belt and brass buckle.
+    // Utility belt and buckle.
     ctx.fillStyle = "#19151a";
     ctx.fillRect(-7.5, -20 + by * 0.5, 15, 3.2);
-    ctx.fillStyle = PALETTE.playerBrass;
+    ctx.fillStyle = theme.brass;
     ctx.fillRect(1.5, -20.2 + by * 0.5, 3.6, 3.6);
 
     // Layered surveyor mantle/cloak with swaying tail.
     const cloakGrad = ctx.createLinearGradient(-15, -37 + by, 10, -12 + by);
-    cloakGrad.addColorStop(0, PALETTE.playerCloakTop);
-    cloakGrad.addColorStop(0.55, PALETTE.playerCloakMid);
-    cloakGrad.addColorStop(1, PALETTE.playerCloakDark);
+    cloakGrad.addColorStop(0, theme.cloakTop);
+    cloakGrad.addColorStop(0.55, theme.cloakMid);
+    cloakGrad.addColorStop(1, theme.cloakDark);
 
     ctx.fillStyle = cloakGrad;
     ctx.beginPath();
@@ -2664,35 +2954,35 @@
     ctx.closePath();
     ctx.fill();
 
-    // Crisp cool rim highlight along shoulder & back cloak edge for clarity.
-    ctx.strokeStyle = "rgba(116, 226, 255, 0.52)";
-    ctx.lineWidth = 1.25;
+    // Crisp rim highlight along shoulder & back cloak edge for clarity.
+    ctx.strokeStyle = theme.rimCool;
+    ctx.lineWidth = theme.isShadow ? 1.5 : 1.25;
     ctx.beginPath();
     ctx.moveTo(-15 + sway * 0.6, -15 + sway * 0.2);
     ctx.quadraticCurveTo(-14 + sway * 0.25, -27 + by, -8, -36 + by);
     ctx.lineTo(7.5, -35 + by);
     ctx.stroke();
 
-    // Subtle warm molten rim reflection along the forward-lower cloak edge.
-    ctx.strokeStyle = "rgba(255, 134, 58, 0.3)";
+    // Secondary rim reflection along the forward-lower cloak edge.
+    ctx.strokeStyle = theme.rimWarm;
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(8, -33 + by);
     ctx.quadraticCurveTo(10.5, -27 + by, 6.8, -21 + by);
     ctx.stroke();
 
-    // Glowing cyan drafting-core emblem on chest.
+    // Glowing drafting-core emblem on chest.
     const coreX = 3.2;
     const coreY = -27.5 + by;
     const coreGlow = ctx.createRadialGradient(coreX, coreY, 0.5, coreX, coreY, 7);
-    coreGlow.addColorStop(0, `rgba(120, 240, 255, ${0.75 * pose.glow})`);
-    coreGlow.addColorStop(1, "rgba(78, 224, 255, 0)");
+    coreGlow.addColorStop(0, `rgba(${theme.coreGlow}, ${0.75 * pose.glow})`);
+    coreGlow.addColorStop(1, `rgba(${theme.coreGlow}, 0)`);
     ctx.fillStyle = coreGlow;
     ctx.beginPath();
     ctx.arc(coreX, coreY, 7, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.fillStyle = PALETTE.playerTrimBright;
+    ctx.fillStyle = theme.coreDiamond;
     ctx.beginPath();
     ctx.moveTo(coreX, coreY - 2.6);
     ctx.lineTo(coreX + 2.2, coreY);
@@ -2704,21 +2994,21 @@
     // Rear gripping arm when climbing on a pantograph rod.
     if (pose.isClimbing) {
       const rearArmY = -7.5 - Math.sin(pose.climbPhase) * 4.2;
-      ctx.fillStyle = "#101420";
+      ctx.fillStyle = theme.armRearFill;
       ctx.beginPath();
       ctx.roundRect(-2.5, -26 + rearArmY, 5, 10, 2.2);
       ctx.fill();
     }
 
-    // Leading explorer forearm & gauntlet with glowing cyan cuff detail.
+    // Leading explorer forearm & gauntlet with glowing cuff detail.
     const armY = pose.armY;
     const armX = pose.armSwingX;
-    ctx.fillStyle = "#161a28";
+    ctx.fillStyle = theme.armFill;
     ctx.beginPath();
     ctx.roundRect(4.5 + armX, -26 + armY, 5.2, 10.5, 2.2);
     ctx.fill();
 
-    ctx.strokeStyle = `rgba(92, 230, 255, ${0.75 * pose.glow})`;
+    ctx.strokeStyle = theme.rimHood;
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.moveTo(5 + armX, -18.5 + armY);
@@ -2729,21 +3019,22 @@
   }
 
   /**
-   * Draws the peaked obsidian surveyor hood/helm and glowing cyan-blue visor.
+   * Draws the peaked obsidian surveyor hood/helm and glowing visor optics.
    * @param {CanvasRenderingContext2D} ctx
    * @param {object} pose
+   * @param {object} theme
    */
-  function renderPlayerHeadAndVisor(ctx, pose) {
+  function renderPlayerHeadAndVisor(ctx, pose, theme) {
     const hy = pose.headBobY;
 
     ctx.save();
     ctx.translate(0, hy);
 
-    // Sculpted obsidian hood silhouette with peaked crest.
+    // Sculpted hood silhouette with peaked crest.
     const hoodGrad = ctx.createLinearGradient(-10, -54, 10, -34);
-    hoodGrad.addColorStop(0, "#272e44");
-    hoodGrad.addColorStop(0.5, "#141826");
-    hoodGrad.addColorStop(1, "#090b12");
+    hoodGrad.addColorStop(0, theme.hoodTop);
+    hoodGrad.addColorStop(0.5, theme.hoodMid);
+    hoodGrad.addColorStop(1, theme.hoodBottom);
 
     ctx.fillStyle = hoodGrad;
     ctx.beginPath();
@@ -2766,7 +3057,7 @@
     ctx.closePath();
     ctx.fill();
 
-    // Cyan-blue visor ambient glow.
+    // Visor ambient glow.
     const visorCenterX = 6.2;
     const visorCenterY = -41.2;
     const visorBloom = ctx.createRadialGradient(
@@ -2777,34 +3068,34 @@
       visorCenterY,
       11
     );
-    visorBloom.addColorStop(0, `rgba(92, 232, 255, ${0.55 * pose.glow})`);
-    visorBloom.addColorStop(1, "rgba(78, 224, 255, 0)");
+    visorBloom.addColorStop(0, `rgba(${theme.visorBloom}, ${0.58 * pose.glow})`);
+    visorBloom.addColorStop(1, `rgba(${theme.visorBloom}, 0)`);
     ctx.fillStyle = visorBloom;
     ctx.beginPath();
     ctx.arc(visorCenterX, visorCenterY, 11, 0, Math.PI * 2);
     ctx.fill();
 
-    // Twin glowing cyan-blue optic eyes/slits inside visor.
+    // Twin glowing optic eyes/slits inside visor.
     ctx.save();
     ctx.translate(visorCenterX, visorCenterY);
     ctx.scale(1, pose.visorScaleY);
 
-    ctx.fillStyle = PALETTE.playerTrim;
+    ctx.fillStyle = theme.visorOuter;
     ctx.beginPath();
     ctx.roundRect(-4.6, -1.7, 4.1, 3.2, 1.1);
     ctx.roundRect(0.8, -1.7, 3.8, 3.2, 1.1);
     ctx.fill();
 
-    ctx.fillStyle = PALETTE.playerTrimBright;
+    ctx.fillStyle = theme.visorInner;
     ctx.beginPath();
     ctx.roundRect(-3.6, -0.9, 2.3, 1.6, 0.7);
     ctx.roundRect(1.5, -0.9, 2.2, 1.6, 0.7);
     ctx.fill();
     ctx.restore();
 
-    // Cool cyan rim highlight along the hood crest for sharp separation.
-    ctx.strokeStyle = "rgba(130, 236, 255, 0.68)";
-    ctx.lineWidth = 1.3;
+    // Cool rim highlight along the hood crest for sharp separation.
+    ctx.strokeStyle = theme.rimHood;
+    ctx.lineWidth = theme.isShadow ? 1.5 : 1.3;
     ctx.beginPath();
     ctx.moveTo(-11.5, -43);
     ctx.lineTo(-4, -53);
@@ -2816,21 +3107,23 @@
   }
 
   /**
-   * Renders the custom player character at its world position and facing direction.
+   * Renders a character (player or shadow echo) at its world position and facing direction.
    * @param {CanvasRenderingContext2D} ctx
-   * @param {object} player
+   * @param {object} entity
+   * @param {object} [theme]
    */
-  function renderPlayer(ctx, player) {
-    if (!player) {
+  function renderPlayer(ctx, entity, theme) {
+    if (!entity) {
       return;
     }
 
-    const pose = getPlayerPose(player);
+    const activeTheme = theme || CHARACTER_THEMES.PLAYER;
+    const pose = getPlayerPose(entity);
 
     ctx.save();
-    ctx.translate(player.x, player.y);
+    ctx.translate(entity.x, entity.y);
 
-    renderPlayerGroundShadow(ctx, pose);
+    renderPlayerGroundShadow(ctx, pose, activeTheme);
 
     if (pose.climbTilt !== 0) {
       ctx.translate(0, -26);
@@ -2838,17 +3131,164 @@
       ctx.translate(0, 26);
     }
 
-    ctx.scale(player.facing, 1);
-    renderPlayerLegs(ctx, pose);
+    ctx.scale(entity.facing, 1);
+    renderPlayerLegs(ctx, pose, activeTheme);
 
     ctx.save();
     ctx.translate(0, -14);
     ctx.rotate(pose.bodyTilt);
     ctx.translate(0, 14);
-    renderPlayerPack(ctx, pose);
-    renderPlayerTorsoAndCloak(ctx, pose);
-    renderPlayerHeadAndVisor(ctx, pose);
+    renderPlayerPack(ctx, pose, activeTheme);
+    renderPlayerTorsoAndCloak(ctx, pose, activeTheme);
+    renderPlayerHeadAndVisor(ctx, pose, activeTheme);
     ctx.restore();
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws the shadow's recent wake trail and the 3-second recorded echo path toward the player.
+   * @param {CanvasRenderingContext2D} ctx
+   */
+  function renderShadowTrail(ctx) {
+    const shadow = engine.shadow;
+    if (!shadow || shadow.history.length < 2) {
+      return;
+    }
+
+    const history = shadow.history;
+    const startIdx = shadow.headIndex;
+    const targetTime = shadow.clock - shadow.delaySeconds;
+    const waistOffsetY = -26;
+
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    // 1. Fading spectral wake behind the shadow (targetTime - 1.5s .. targetTime).
+    if (shadow.active) {
+      for (let i = startIdx + 1; i < history.length; i++) {
+        const a = history[i - 1];
+        const b = history[i];
+        if (b.time > targetTime) {
+          break;
+        }
+        const age = targetTime - b.time;
+        const fade = Math.max(0, 1 - age / CONFIG.SHADOW_TRAIL_SECONDS);
+        if (fade <= 0.02) {
+          continue;
+        }
+
+        ctx.strokeStyle = `rgba(164, 96, 255, ${0.42 * fade})`;
+        ctx.lineWidth = 3.6 * fade + 1;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y + waistOffsetY);
+        ctx.lineTo(b.x, b.y + waistOffsetY);
+        ctx.stroke();
+      }
+    }
+
+    // 2. Pending 3-second breadcrumb path between shadow and current player.
+    ctx.strokeStyle = "rgba(130, 196, 255, 0.18)";
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([4, 6]);
+    ctx.beginPath();
+    let started = false;
+    for (let i = startIdx; i < history.length; i += 2) {
+      const pt = history[i];
+      if (shadow.active && pt.time < targetTime) {
+        continue;
+      }
+      if (!started) {
+        ctx.moveTo(shadow.x, shadow.y + waistOffsetY);
+        started = true;
+      }
+      ctx.lineTo(pt.x, pt.y + waistOffsetY);
+    }
+    if (started && engine.player) {
+      ctx.lineTo(engine.player.x, engine.player.y + waistOffsetY);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Half-second echo node pips along the pending 3-second path.
+    let nextTickTime = Math.ceil(Math.max(0, targetTime) * 2) * 0.5;
+    for (let i = startIdx; i < history.length; i++) {
+      const pt = history[i];
+      if (pt.time >= nextTickTime && pt.time <= shadow.clock) {
+        const untilHit = pt.time - Math.max(0, targetTime);
+        const pipAlpha = Math.max(0.12, 0.55 - untilHit * 0.12);
+        ctx.fillStyle = `rgba(182, 126, 255, ${pipAlpha})`;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y + waistOffsetY, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+        nextTickTime += 0.5;
+      }
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Renders the 3-second delayed shadow character with dark translucent aura and purple-cyan glow.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {object} shadow
+   */
+  function renderShadowCharacter(ctx, shadow) {
+    if (!shadow) {
+      return;
+    }
+
+    const pulse = 0.78 + 0.22 * Math.sin(engine.totalTime * 4.4);
+
+    ctx.save();
+
+    // Soft spectral aura ensuring clear contrast over dark obsidian and bright lava.
+    const auraX = shadow.x;
+    const auraY = shadow.y - 27;
+    const aura = ctx.createRadialGradient(auraX, auraY, 4, auraX, auraY, 34);
+    aura.addColorStop(0, `rgba(164, 88, 255, ${0.36 * shadow.opacity * pulse})`);
+    aura.addColorStop(0.55, `rgba(82, 206, 255, ${0.14 * shadow.opacity})`);
+    aura.addColorStop(1, "rgba(18, 10, 32, 0)");
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(auraX, auraY, 34, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = shadow.opacity;
+    renderPlayer(ctx, shadow, CHARACTER_THEMES.SHADOW);
+    ctx.globalAlpha = 1;
+
+    // Show a clear priming countdown ring at spawn during the initial 3.0-second delay.
+    if (!shadow.active) {
+      const progress = Math.max(0, Math.min(1, 1 - shadow.remainingDelay / shadow.delaySeconds));
+      const badgeY = shadow.y - 68;
+      ctx.strokeStyle = "rgba(176, 114, 255, 0.78)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(
+        shadow.x,
+        shadow.y - 27,
+        25,
+        -Math.PI * 0.5,
+        -Math.PI * 0.5 + Math.PI * 2 * progress
+      );
+      ctx.stroke();
+
+      ctx.fillStyle = "rgba(18, 10, 32, 0.84)";
+      ctx.strokeStyle = "rgba(176, 114, 255, 0.75)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(shadow.x - 36, badgeY - 10, 72, 18, 9);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "#e7d2ff";
+      ctx.font = '700 9.5px "Consolas", "Courier New", monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(`ECHO ${shadow.remainingDelay.toFixed(1)}s`, shadow.x, badgeY - 0.5);
+    }
 
     ctx.restore();
   }
@@ -3523,7 +3963,9 @@
     renderLavaFissures(ctx);
     renderObsidianPlatforms(ctx);
     renderPantographs(ctx);
-    renderPlayer(ctx, engine.player);
+    renderShadowTrail(ctx);
+    renderShadowCharacter(ctx, engine.shadow);
+    renderPlayer(ctx, engine.player, CHARACTER_THEMES.PLAYER);
     renderClimbInteractionFeedback(ctx, engine.player);
     renderLavaBasin(ctx, visibleLeft, visibleRight, visibleBottom);
     renderWorldParticles(ctx);
@@ -4110,6 +4552,73 @@
   }
 
   /**
+   * Draws a compact top-right HUD indicator showing the 3.0-second shadow replay timer/status.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} width
+   */
+  function renderShadowStatusUI(ctx, width) {
+    const shadow = engine.shadow;
+    if (!shadow) {
+      return;
+    }
+
+    const pillW = Math.round(Math.max(152, Math.min(width * 0.16, 186)));
+    const pillH = 34;
+    const x = width - pillW - 16;
+    const estControlsRight = (width + Math.min(width - 24, 620)) * 0.5;
+    const y = x - 14 > estControlsRight ? 16 : 52;
+    const pulse = 0.72 + 0.28 * Math.sin(engine.totalTime * 4.5);
+
+    ctx.save();
+    ctx.fillStyle = "rgba(14, 9, 26, 0.8)";
+    ctx.strokeStyle = shadow.active
+      ? `rgba(176, 114, 255, ${0.72 * pulse})`
+      : "rgba(138, 102, 224, 0.48)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(x, y, pillW, pillH, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    // Status indicator dot.
+    ctx.fillStyle = shadow.active ? `rgba(196, 134, 255, ${pulse})` : "rgba(128, 224, 255, 0.75)";
+    ctx.beginPath();
+    ctx.arc(x + 12, y + 11, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#ebdfff";
+    ctx.font = '700 9.5px "Segoe UI", "Trebuchet MS", sans-serif';
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText("SHADOW ECHO", x + 20, y + 11.5);
+
+    ctx.fillStyle = shadow.active ? "#b8f4ff" : "#d4b4ff";
+    ctx.font = '600 9.5px "Consolas", "Courier New", monospace';
+    ctx.textAlign = "right";
+    ctx.fillText(
+      shadow.active ? "-3.00s" : `IN ${shadow.remainingDelay.toFixed(1)}s`,
+      x + pillW - 10,
+      y + 11.5
+    );
+
+    // Slim delay progress bar along the bottom of the pill.
+    const barX = x + 10;
+    const barY = y + pillH - 9;
+    const barW = pillW - 20;
+    const barH = 3.5;
+    const ratio = shadow.active
+      ? 1
+      : Math.max(0, Math.min(1, 1 - shadow.remainingDelay / shadow.delaySeconds));
+
+    ctx.fillStyle = "rgba(32, 18, 56, 0.9)";
+    ctx.fillRect(barX, barY, barW, barH);
+    ctx.fillStyle = shadow.active ? "#b97aff" : "#6ee4ff";
+    ctx.fillRect(barX, barY, barW * ratio, barH);
+
+    ctx.restore();
+  }
+
+  /**
    * Main render pass dispatched by current game state.
    */
   function render() {
@@ -4125,6 +4634,7 @@
     }
 
     renderMiniatureBlueprintUI(ctx, engine.width, engine.height);
+    renderShadowStatusUI(ctx, engine.width);
     renderBlueprintScalingRays(ctx, engine.width, engine.height);
     renderControlsHint(ctx, engine.width);
   }
@@ -4166,7 +4676,21 @@
     getPantographs: getPantographInteractiveNodes,
     getBlueprint: () => engine.blueprint,
     getBlueprintProgress: () => getBlueprintProgress(engine.blueprint),
-    getBlueprintPanelRect: () => getBlueprintPanelRect(engine.width, engine.height)
+    getBlueprintPanelRect: () => getBlueprintPanelRect(engine.width, engine.height),
+    getShadow: () =>
+      engine.shadow
+        ? {
+            clock: engine.shadow.clock,
+            active: engine.shadow.active,
+            remainingDelay: engine.shadow.remainingDelay,
+            x: engine.shadow.x,
+            y: engine.shadow.y,
+            facing: engine.shadow.facing,
+            onGround: engine.shadow.onGround,
+            animState: engine.shadow.anim.state,
+            historyLength: engine.shadow.history.length - engine.shadow.headIndex
+          }
+        : null
   });
 
   if (document.readyState === "loading") {
