@@ -516,6 +516,7 @@
     shadow: null,
     shadowWorld: null,
     puzzles: null,
+    hud: null,
     audioCtx: null,
     input: {
       left: false,
@@ -3321,6 +3322,112 @@
     }
   }
 
+  // ============================================================================
+  // PHASE 14: HUD STATE & UPDATE LOGIC
+  // ============================================================================
+
+  /**
+   * Initializes smoothed transition state for all Phase 14 HUD panels.
+   */
+  function createHudState() {
+    engine.hud = {
+      blueprintProgressSmooth: 0,
+      blueprintCompleteGlow: 0,
+      shadowActiveSmooth: 0,
+      shadowMechanismPulse: 0,
+      shadowTriggerLabel: "STANDBY",
+      hazardWarningPulse: 0,
+      playerMotionSmooth: 0,
+      puzzleProgressSmooth: 0,
+      puzzleSolvedGlow: 0
+    };
+  }
+
+  /**
+   * Updates smooth HUD transition ratios and context indicators strictly from existing state.
+   * @param {number} dt
+   */
+  function updateHud(dt) {
+    const hud = engine.hud;
+    if (!hud) {
+      return;
+    }
+
+    const bp = engine.blueprint;
+    if (bp) {
+      const progress = getBlueprintProgress(bp);
+      hud.blueprintProgressSmooth = moveToward(hud.blueprintProgressSmooth, progress.ratio, dt * 3.2);
+      hud.blueprintCompleteGlow = moveToward(
+        hud.blueprintCompleteGlow,
+        bp.isComplete ? 1 : bp.isProjected ? 0.35 : 0,
+        dt * 2.4
+      );
+    }
+
+    const shadow = engine.shadow;
+    const sw = engine.shadowWorld;
+    const pz = engine.puzzles;
+
+    if (shadow) {
+      hud.shadowActiveSmooth = moveToward(hud.shadowActiveSmooth, shadow.active ? 1 : 0, dt * 3.0);
+    }
+
+    let shadowTriggered = false;
+    let triggerLabel = "STANDBY";
+    const eastPad = pz && findPuzzleItemById(pz.plates, "shadow-plate-east");
+    if (eastPad && eastPad.active && eastPad.occupantInside) {
+      shadowTriggered = true;
+      triggerLabel = "EAST PAD CHARGED";
+    } else if (sw && sw.relay && sw.relay.shadowInside) {
+      shadowTriggered = true;
+      triggerLabel = "VAULT RELAY SYNC";
+    } else if (sw && sw.plate && sw.plate.active) {
+      shadowTriggered = true;
+      triggerLabel = "ECHO PLATE ACTIVE";
+    } else if (sw && sw.gate && sw.gate.isOpen) {
+      shadowTriggered = true;
+      triggerLabel = "ECHO GATE OPEN";
+    } else if (eastPad && eastPad.latched) {
+      triggerLabel = "EAST CONDUIT ON";
+    } else if (sw && sw.relay && sw.relay.activated) {
+      triggerLabel = "VAULT RELAY ON";
+    }
+
+    hud.shadowTriggerLabel = triggerLabel;
+    if (shadowTriggered) {
+      hud.shadowMechanismPulse = moveToward(hud.shadowMechanismPulse, 1, dt * 5.0);
+    } else {
+      hud.shadowMechanismPulse = Math.max(0, hud.shadowMechanismPulse - dt * 1.4);
+    }
+
+    const player = engine.player;
+    const standingGlass =
+      player &&
+      player.standingPlatformId &&
+      engine.platforms.find((p) => p.id === player.standingPlatformId);
+    const inThermalHazard = Boolean(sw && sw.activeHazardId);
+    const onCrackingGlass = Boolean(standingGlass && standingGlass.state === "cracking");
+
+    hud.hazardWarningPulse = moveToward(
+      hud.hazardWarningPulse,
+      inThermalHazard || onCrackingGlass ? 1 : 0,
+      dt * 4.2
+    );
+
+    if (player) {
+      const targetMotion = player.climb
+        ? 1
+        : Math.min(1, Math.hypot(player.vx, player.vy * 0.35) / PLAYER_PHYSICS.MAX_SPEED);
+      hud.playerMotionSmooth = moveToward(hud.playerMotionSmooth, targetMotion, dt * 5.5);
+    }
+
+    if (pz) {
+      const puzzleRatio = pz.stages.length > 0 ? pz.solvedCount / pz.stages.length : 0;
+      hud.puzzleProgressSmooth = moveToward(hud.puzzleProgressSmooth, puzzleRatio, dt * 2.8);
+      hud.puzzleSolvedGlow = moveToward(hud.puzzleSolvedGlow, pz.allSolved ? 1 : 0, dt * 2.2);
+    }
+  }
+
   /**
    * Initializes canvas, listeners, initial state, and starts the loop.
    */
@@ -3344,6 +3451,7 @@
     createShadowReplay();
     createShadowInteractions();
     createEnvironmentalPuzzles();
+    createHudState();
     setupInputListeners();
     window.addEventListener("resize", resizeCanvas);
 
@@ -3424,6 +3532,7 @@
     updateGlassSystem(dt);
     updateBlueprint(dt);
     updateEnvironmentalPuzzles(dt);
+    updateHud(dt);
   }
 
   /**
@@ -5044,20 +5153,7 @@
       ctx.arc(gx, gy, 13, 0, Math.PI * 2);
       ctx.stroke();
 
-      const badgeY = player.y - 66;
-      ctx.fillStyle = "rgba(8, 11, 18, 0.84)";
-      ctx.strokeStyle = "rgba(78, 224, 255, 0.58)";
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.roundRect(player.x - 42, badgeY - 11, 84, 20, 10);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = "#d8f8ff";
-      ctx.font = '700 10px "Segoe UI", "Trebuchet MS", sans-serif';
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText("[E] RELEASE", player.x, badgeY - 0.5);
+      renderKeyPromptBadge(ctx, player.x, player.y - 68, "E", "RELEASE  |  W/S CLIMB", "cyan");
       ctx.restore();
       return;
     }
@@ -5093,21 +5189,7 @@
     ctx.arc(target.point.x, target.point.y, 3.4, 0, Math.PI * 2);
     ctx.fill();
 
-    const promptX = target.point.x;
-    const promptY = target.point.y - 24;
-    ctx.fillStyle = "rgba(8, 11, 18, 0.88)";
-    ctx.strokeStyle = `rgba(78, 224, 255, ${0.85 * pulse})`;
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.roundRect(promptX - 34, promptY - 10, 68, 20, 10);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = "#e8fbff";
-    ctx.font = '700 10.5px "Segoe UI", "Trebuchet MS", sans-serif';
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("[E] GRAB", promptX, promptY + 0.5);
+    renderKeyPromptBadge(ctx, target.point.x, target.point.y - 24, "E", "GRAB LINKAGE", "cyan");
     ctx.restore();
   }
 
@@ -5452,19 +5534,21 @@
     ctx.fillRect(plate.x + 6, plateBaseY - 10 + pressOffset, plate.w - 12, 3.5);
 
     // Label / guidance above echo plate.
-    ctx.fillStyle = plate.active
-      ? "#eedbff"
-      : plate.playerInside
-        ? "#d9b8ff"
+    if (plate.playerInside && !plate.active) {
+      renderKeyPromptBadge(ctx, plateCenterX, plateBaseY - 22, "3s", "WAIT FOR SHADOW", "purple");
+    } else {
+      ctx.fillStyle = plate.active
+        ? "#eedbff"
         : "rgba(196, 166, 248, 0.78)";
-    ctx.font = '700 8.5px "Consolas", "Courier New", monospace';
-    ctx.textAlign = "center";
-    ctx.textBaseline = "bottom";
-    ctx.fillText(
-      plate.active ? "ECHO ACTIVE" : plate.playerInside ? "WAIT 3s ECHO" : "ECHO PAD",
-      plateCenterX,
-      plateBaseY - 13
-    );
+      ctx.font = '700 8.5px "Consolas", "Courier New", monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(
+        plate.active ? "ECHO ACTIVE" : "ECHO PAD",
+        plateCenterX,
+        plateBaseY - 13
+      );
+    }
 
     // 2. Energy tether from Echo Plate to Vault Gate while open.
     if (gate.openProgress > 0.05) {
@@ -5877,16 +5961,16 @@
       ctx.arc(tipX, tipY, 5, 0, Math.PI * 2);
       ctx.fill();
 
-      // Label / prompt.
-      ctx.fillStyle = sw.activated ? "#c8fbff" : sw.nearby ? "#ffffff" : "rgba(176, 224, 248, 0.85)";
-      ctx.font = '700 8px "Consolas", "Courier New", monospace';
-      ctx.textAlign = "center";
-      ctx.textBaseline = "bottom";
-      ctx.fillText(
-        sw.activated ? `${sw.label}: ON` : sw.nearby ? `[E] FLIP ${sw.label}` : sw.label,
-        cx,
-        sw.y - 3
-      );
+      // Label / context-sensitive prompt badge.
+      if (!sw.activated && sw.nearby) {
+        renderKeyPromptBadge(ctx, cx, sw.y - 14, "E", `FLIP ${sw.label}`, "cyan");
+      } else {
+        ctx.fillStyle = sw.activated ? "#c8fbff" : "rgba(176, 224, 248, 0.85)";
+        ctx.font = '700 8px "Consolas", "Courier New", monospace';
+        ctx.textAlign = "center";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(sw.activated ? `${sw.label}: ON` : sw.label, cx, sw.y - 3);
+      }
     }
 
     // 2. Player & Shadow Pressure Plates.
@@ -5937,19 +6021,27 @@
         tag = "WAIT 3s ECHO";
       }
 
-      ctx.fillStyle = isLockedFlash
-        ? "#ffb482"
-        : plate.active
-          ? "#e6fcff"
-          : cond.met
-            ? isShadow
-              ? "#dab8ff"
-              : "#a8efff"
-            : "rgba(255, 168, 104, 0.86)";
-      ctx.font = '700 8px "Consolas", "Courier New", monospace';
-      ctx.textAlign = "center";
-      ctx.textBaseline = "bottom";
-      ctx.fillText(tag, cx, baseY - 13);
+      if (plate.playerInside && !plate.active) {
+        if (!cond.met) {
+          renderKeyPromptBadge(ctx, cx, baseY - 22, "!", "LOCKED: LEVER FIRST", "hazard");
+        } else if (isShadow) {
+          renderKeyPromptBadge(ctx, cx, baseY - 22, "3s", "WAIT FOR SHADOW", "purple");
+        }
+      } else {
+        ctx.fillStyle = isLockedFlash
+          ? "#ffb482"
+          : plate.active
+            ? "#e6fcff"
+            : cond.met
+              ? isShadow
+                ? "#dab8ff"
+                : "#a8efff"
+              : "rgba(255, 168, 104, 0.86)";
+        ctx.font = '700 8px "Consolas", "Courier New", monospace';
+        ctx.textAlign = "center";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(tag, cx, baseY - 13);
+      }
     }
 
     // 3. Crystalline Energy Nodes.
@@ -6021,32 +6113,34 @@
       ctx.fill();
       ctx.stroke();
 
-      let nodeTag = node.label;
-      if (node.activated) {
-        nodeTag = `${node.label}: SYNCED`;
-      } else if (node.ownerType === "player") {
-        if (!cond.met) {
-          nodeTag = "TRACE BLUEPRINT FIRST";
-        } else if (node.nearby) {
-          nodeTag = `[E] ACTIVATE ${node.label}`;
+      if (!node.activated && node.ownerType === "player" && node.nearby) {
+        if (cond.met) {
+          renderKeyPromptBadge(ctx, cx, crystalY - 24, "E", `SYNC ${node.label}`, "cyan");
         } else {
-          nodeTag = "READY — [E] SYNC";
+          renderKeyPromptBadge(ctx, cx, crystalY - 24, "T", "TRACE BLUEPRINT FIRST", "hazard");
         }
       } else {
-        nodeTag = cond.met ? "SHADOW SYNCING" : "LOCKED";
-      }
+        let nodeTag = node.label;
+        if (node.activated) {
+          nodeTag = `${node.label}: SYNCED`;
+        } else if (node.ownerType === "player") {
+          nodeTag = cond.met ? "READY — [E] SYNC" : "TRACE BLUEPRINT FIRST";
+        } else {
+          nodeTag = cond.met ? "SHADOW SYNCING" : "LOCKED";
+        }
 
-      ctx.fillStyle = isLockedFlash
-        ? "#ffb482"
-        : node.activated
-          ? "#c8fbff"
-          : cond.met
-            ? "#9ef4ff"
-            : "rgba(255, 174, 114, 0.85)";
-      ctx.font = '700 8px "Consolas", "Courier New", monospace';
-      ctx.textAlign = "center";
-      ctx.textBaseline = "bottom";
-      ctx.fillText(nodeTag, cx, crystalY - 15);
+        ctx.fillStyle = isLockedFlash
+          ? "#ffb482"
+          : node.activated
+            ? "#c8fbff"
+            : cond.met
+              ? "#9ef4ff"
+              : "rgba(255, 174, 114, 0.85)";
+        ctx.font = '700 8px "Consolas", "Courier New", monospace';
+        ctx.textAlign = "center";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(nodeTag, cx, crystalY - 15);
+      }
     }
 
     ctx.restore();
@@ -6165,37 +6259,400 @@
     ctx.restore();
   }
 
+  // ============================================================================
+  // PHASE 14: PROFESSIONAL HUD & INTERFACE SYSTEM
+  // ============================================================================
+
+  const HUD_TONES = Object.freeze({
+    cyan: {
+      bg: "rgba(7, 15, 28, 0.9)",
+      border: "rgba(84, 232, 255, 0.84)",
+      keyBg: "rgba(22, 68, 96, 0.95)",
+      keyText: "#b8f7ff",
+      text: "#e4fbff"
+    },
+    purple: {
+      bg: "rgba(18, 10, 34, 0.9)",
+      border: "rgba(186, 122, 255, 0.86)",
+      keyBg: "rgba(62, 28, 104, 0.95)",
+      keyText: "#edd6ff",
+      text: "#f4eaff"
+    },
+    hazard: {
+      bg: "rgba(38, 13, 10, 0.92)",
+      border: "rgba(255, 122, 54, 0.92)",
+      keyBg: "rgba(116, 38, 16, 0.96)",
+      keyText: "#ffd9b6",
+      text: "#ffe8d2"
+    }
+  });
+
   /**
-   * Draws a clean, unobtrusive on-screen keyboard controls guide.
-   * @param {CanvasRenderingContext2D} ctx
+   * Computes responsive, non-overlapping HUD layout bounds across screen sizes.
+   * Keeps all gameplay platforms, switches, pantographs, and player paths clear.
    * @param {number} width
+   * @param {number} height
+   * @returns {object}
    */
-  function renderControlsHint(ctx, width) {
-    const label =
-      "MOVE: A/D  |  JUMP: SPACE  |  CLIMB/USE: E + WASD  |  PROJECT: T  |  TRACE: Q (1-6) + F  |  RESET: R";
-    const fontSize = Math.max(10, Math.min(width * 0.012, 13));
-    const padX = 16;
-    const pillH = fontSize + 14;
-    const y = 16;
+  function getHudLayout(width, height) {
+    const pad = Math.round(Math.max(10, Math.min(width * 0.014, 18)));
+    const topY = pad;
+
+    const bpW = Math.round(Math.max(146, Math.min(width * 0.195, 232)));
+    const bpH = Math.round(Math.min(Math.max(120, bpW * 0.8), height * 0.31));
+    const bpHeaderH = Math.round(Math.max(22, bpH * 0.16));
+    const bpFooterH = Math.round(Math.max(28, bpH * 0.22));
+    const bpPadX = Math.round(Math.max(9, bpW * 0.055));
+    const bpPadY = 5;
+
+    const blueprint = {
+      x: pad,
+      y: topY,
+      w: bpW,
+      h: bpH,
+      headerH: bpHeaderH,
+      footerH: bpFooterH,
+      plotX: pad + bpPadX,
+      plotY: topY + bpHeaderH + bpPadY,
+      plotW: Math.max(40, bpW - bpPadX * 2),
+      plotH: Math.max(36, bpH - bpHeaderH - bpFooterH - bpPadY * 2)
+    };
+
+    const rightW = Math.round(Math.max(168, Math.min(width * 0.2, 236)));
+    const rightX = width - pad - rightW;
+    const shadowH = 68;
+    const puzzleH = Math.round(Math.max(76, Math.min(height * 0.12, 86)));
+
+    const shadow = { x: rightX, y: topY, w: rightW, h: shadowH };
+    const puzzles = { x: rightX, y: topY + shadowH + 8, w: rightW, h: puzzleH };
+
+    const gapLeft = blueprint.x + blueprint.w + 12;
+    const gapRight = shadow.x - 12;
+    const availCenter = gapRight - gapLeft;
+
+    let playerStatus;
+    let toastBaseY;
+    if (availCenter >= 220) {
+      const pw = Math.round(Math.min(348, availCenter));
+      playerStatus = {
+        x: Math.round(gapLeft + (availCenter - pw) * 0.5),
+        y: topY,
+        w: pw,
+        h: 54,
+        stacked: false
+      };
+      toastBaseY = topY + 54 + 8;
+    } else {
+      playerStatus = {
+        x: pad,
+        y: blueprint.y + blueprint.h + 8,
+        w: blueprint.w,
+        h: 52,
+        stacked: true
+      };
+      toastBaseY = Math.max(playerStatus.y + playerStatus.h, puzzles.y + puzzles.h) + 8;
+    }
+
+    const controlsW = Math.round(Math.min(width - pad * 2, 740));
+    const controlsH = 24;
+    const controlsBar = {
+      x: Math.round((width - controlsW) * 0.5),
+      y: height - pad - controlsH + 2,
+      w: controlsW,
+      h: controlsH
+    };
+
+    return { blueprint, playerStatus, shadow, puzzles, controlsBar, toastBaseY };
+  }
+
+  /**
+   * Draws a dark obsidian-slate HUD container with glow border, bevel sheen, and corner brackets.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {{x: number, y: number, w: number, h: number}} rect
+   * @param {object} options
+   */
+  function drawHudPanelFrame(ctx, rect, options) {
+    const opts = options || {};
+    const topColor = opts.topColor || "rgba(11, 16, 30, 0.90)";
+    const bottomColor = opts.bottomColor || "rgba(7, 10, 20, 0.93)";
+    const borderColor = opts.borderColor || "rgba(86, 224, 255, 0.56)";
+    const bracketColor = opts.bracketColor || "#aef6ff";
+    const glowColor = opts.glowColor || "rgba(0, 0, 0, 0)";
+    const glowBlur = opts.glowBlur || 0;
+    const radius = opts.radius || 8;
 
     ctx.save();
-    ctx.font = `600 ${fontSize}px "Segoe UI", "Trebuchet MS", sans-serif`;
-    const textWidth = ctx.measureText(label).width;
-    const pillW = Math.min(width - 24, textWidth + padX * 2);
-    const pillX = (width - pillW) * 0.5;
+    ctx.shadowColor = "rgba(2, 5, 12, 0.72)";
+    ctx.shadowBlur = 14;
+    ctx.shadowOffsetY = 4;
 
-    ctx.fillStyle = "rgba(9, 11, 18, 0.72)";
-    ctx.strokeStyle = "rgba(78, 224, 255, 0.34)";
+    const bgGrad = ctx.createLinearGradient(rect.x, rect.y, rect.x, rect.y + rect.h);
+    bgGrad.addColorStop(0, topColor);
+    bgGrad.addColorStop(1, bottomColor);
+    ctx.fillStyle = bgGrad;
+    ctx.beginPath();
+    ctx.roundRect(rect.x, rect.y, rect.w, rect.h, radius);
+    ctx.fill();
+
+    ctx.shadowColor = glowColor;
+    ctx.shadowBlur = glowBlur;
+    ctx.shadowOffsetY = 0;
+    ctx.strokeStyle = borderColor;
+    ctx.lineWidth = opts.lineWidth || 1.3;
+    ctx.stroke();
+
+    ctx.shadowBlur = 0;
+
+    // Subtle top specular hairline inside the glass frame.
+    ctx.strokeStyle = "rgba(220, 246, 255, 0.14)";
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(pillX, y, pillW, pillH, pillH * 0.5);
+    ctx.moveTo(rect.x + 8, rect.y + 1.5);
+    ctx.lineTo(rect.x + rect.w - 8, rect.y + 1.5);
+    ctx.stroke();
+
+    // Precision corner registration brackets.
+    const cLen = opts.bracketLen || 6;
+    ctx.strokeStyle = bracketColor;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(rect.x + 2, rect.y + cLen + 2);
+    ctx.lineTo(rect.x + 2, rect.y + 2);
+    ctx.lineTo(rect.x + cLen + 2, rect.y + 2);
+
+    ctx.moveTo(rect.x + rect.w - cLen - 2, rect.y + 2);
+    ctx.lineTo(rect.x + rect.w - 2, rect.y + 2);
+    ctx.lineTo(rect.x + rect.w - 2, rect.y + cLen + 2);
+
+    ctx.moveTo(rect.x + 2, rect.y + rect.h - cLen - 2);
+    ctx.lineTo(rect.x + 2, rect.y + rect.h - 2);
+    ctx.lineTo(rect.x + cLen + 2, rect.y + rect.h - 2);
+
+    ctx.moveTo(rect.x + rect.w - cLen - 2, rect.y + rect.h - 2);
+    ctx.lineTo(rect.x + rect.w - 2, rect.y + rect.h - 2);
+    ctx.lineTo(rect.x + rect.w - 2, rect.y + rect.h - cLen - 2);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws a rounded HUD progress bar with smooth fill and bright leading highlight.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} x
+   * @param {number} y
+   * @param {number} w
+   * @param {number} h
+   * @param {number} ratio
+   * @param {string} fillColor
+   * @param {string} trackColor
+   */
+  function drawHudProgressBar(ctx, x, y, w, h, ratio, fillColor, trackColor) {
+    const clamped = Math.max(0, Math.min(1, ratio));
+    const r = Math.min(h * 0.5, 4);
+
+    ctx.save();
+    ctx.fillStyle = trackColor || "rgba(22, 32, 54, 0.85)";
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+    ctx.fill();
+
+    if (clamped > 0.01) {
+      const fillW = Math.max(h, w * clamped);
+      ctx.fillStyle = fillColor || "#5ce4ff";
+      ctx.beginPath();
+      ctx.roundRect(x, y, fillW, h, r);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Wraps short HUD text cleanly across up to 2 lines within maxWidth.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {string} text
+   * @param {number} maxWidth
+   * @returns {Array<string>}
+   */
+  function wrapHudText(ctx, text, maxWidth) {
+    if (!text) {
+      return [];
+    }
+    const words = text.split(" ");
+    const lines = [];
+    let current = "";
+
+    for (let i = 0; i < words.length; i++) {
+      const candidate = current ? `${current} ${words[i]}` : words[i];
+      if (ctx.measureText(candidate).width <= maxWidth || !current) {
+        current = candidate;
+      } else {
+        lines.push(current);
+        current = words[i];
+        if (lines.length === 1 && i < words.length - 1) {
+          // Join remainder cleanly on line 2 and rely on fillText maxWidth clamp if very tight.
+          const rest = words.slice(i).join(" ");
+          lines.push(rest);
+          return lines;
+        }
+      }
+    }
+    if (current) {
+      lines.push(current);
+    }
+    return lines.slice(0, 2);
+  }
+
+  /**
+   * Draws a readable floating keycap interaction prompt pill near world objects or mechanisms.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} cx
+   * @param {number} y
+   * @param {string} keyText
+   * @param {string} actionText
+   * @param {"cyan"|"purple"|"hazard"} tone
+   */
+  function renderKeyPromptBadge(ctx, cx, y, keyText, actionText, tone) {
+    const palette = HUD_TONES[tone] || HUD_TONES.cyan;
+    ctx.save();
+    ctx.font = '700 9.5px "Segoe UI", "Trebuchet MS", sans-serif';
+    const actionW = ctx.measureText(actionText).width;
+    ctx.font = '700 9px "Consolas", "Courier New", monospace';
+    const keyW = Math.max(16, ctx.measureText(keyText).width + 8);
+
+    const padX = 7;
+    const gap = 6;
+    const pillW = Math.ceil(padX * 2 + keyW + gap + actionW);
+    const pillH = 20;
+    const safeCx = Math.max(pillW * 0.5 + 8, Math.min(CONFIG.WORLD_WIDTH - pillW * 0.5 - 8, cx));
+    const rx = safeCx - pillW * 0.5;
+    const ry = y - pillH * 0.5;
+
+    ctx.fillStyle = palette.bg;
+    ctx.strokeStyle = palette.border;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(rx, ry, pillW, pillH, 10);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = "rgba(226, 236, 245, 0.88)";
+    // Keycap badge.
+    ctx.fillStyle = palette.keyBg;
+    ctx.beginPath();
+    ctx.roundRect(rx + padX, ry + 3, keyW, pillH - 6, 4);
+    ctx.fill();
+    ctx.strokeStyle = palette.border;
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+
+    ctx.fillStyle = palette.keyText;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(label, width * 0.5, y + pillH * 0.5 + 0.5, pillW - padX);
+    ctx.fillText(keyText, rx + padX + keyW * 0.5, y + 0.5);
+
+    ctx.fillStyle = palette.text;
+    ctx.font = '700 9.5px "Segoe UI", "Trebuchet MS", sans-serif';
+    ctx.textAlign = "left";
+    ctx.fillText(actionText, rx + padX + keyW + gap, y + 0.5);
+    ctx.restore();
+  }
+
+  /**
+   * Computes readable surface, hazard warning, and context action details for the player HUD.
+   * @param {object} player
+   * @returns {object}
+   */
+  function getPlayerSurfaceInfo(player) {
+    if (!player) {
+      return {
+        stateText: "OFFLINE",
+        surfaceText: "QUARRY",
+        contextText: "STANDBY",
+        isDanger: false
+      };
+    }
+
+    const animMap = {
+      idle: "READY",
+      walk: "MOVING",
+      jump: "ASCENDING",
+      fall: "AIRBORNE",
+      climb: "CLIMBING"
+    };
+    const stateText = animMap[player.anim.state] || "ACTIVE";
+
+    let surfaceText = "AIRBORNE";
+    let isDanger = false;
+
+    if (player.climb) {
+      const linkLabel = player.climb.pantographId.replace("-pantograph", "").toUpperCase();
+      surfaceText = `ARM: ${linkLabel}`;
+    } else if (player.onGround) {
+      if (player.standingPlatformId === "quarry-ground") {
+        surfaceText = "QUARRY FLOOR";
+      } else if (player.standingPlatformId) {
+        const glassPlat = engine.platforms.find((p) => p.id === player.standingPlatformId);
+        const movingPlat =
+          engine.puzzles &&
+          findPuzzleItemById(engine.puzzles.movingPlatforms, player.standingPlatformId);
+
+        if (glassPlat && glassPlat.fragile) {
+          isDanger = glassPlat.state === "cracking";
+          surfaceText = isDanger ? "CRACKING GLASS!" : "FRAGILE GLASS";
+        } else if (movingPlat) {
+          surfaceText = movingPlat.label;
+        } else {
+          surfaceText = player.standingPlatformId.replace(/-/g, " ").toUpperCase();
+        }
+      }
+    }
+
+    let contextText = engine.shadow && engine.shadow.active ? "ECHO ACTIVE" : "FREE MOVE";
+    const pz = engine.puzzles;
+    if (player.climb) {
+      contextText = "[E] DROP  |  [W/S] CLIMB";
+    } else if (pz && pz.nearbyInteractableId) {
+      contextText = "[E] ACTIVATE";
+    } else if (player.nearbyClimbTarget) {
+      contextText = "[E] GRAB LINKAGE";
+    } else if (engine.blueprint && !engine.blueprint.isProjected) {
+      contextText = "[T] PROJECT BLUEPRINT";
+    } else if (engine.blueprint && !engine.blueprint.isComplete) {
+      contextText = "[Q/1-6 + F] TRACE";
+    }
+
+    return { stateText, surfaceText, contextText, isDanger };
+  }
+
+  /**
+   * Draws a clean, responsive bottom control legend strip matching the dark volcanic theme.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} width
+   * @param {number} height
+   */
+  function renderControlsHint(ctx, width, height) {
+    const layout = getHudLayout(width, height || engine.height);
+    const bar = layout.controlsBar;
+    const label =
+      bar.w < 540
+        ? "A/D MOVE  ·  SPACE JUMP  ·  E USE/CLIMB  ·  T PROJECT  ·  1-6 + F TRACE"
+        : "[A/D] MOVE   |   [SPACE] JUMP   |   [E + WASD] CLIMB / USE   |   [T] PROJECT   |   [Q / 1-6 + F] TRACE   |   [R] RESET";
+    const fontSize = Math.max(9.5, Math.min(bar.w * 0.0155, 11.5));
+
+    ctx.save();
+    ctx.fillStyle = "rgba(8, 11, 20, 0.82)";
+    ctx.strokeStyle = "rgba(78, 224, 255, 0.36)";
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.roundRect(bar.x, bar.y, bar.w, bar.h, bar.h * 0.5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "rgba(218, 238, 250, 0.9)";
+    ctx.font = `600 ${fontSize}px "Segoe UI", "Trebuchet MS", sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, bar.x + bar.w * 0.5, bar.y + bar.h * 0.5 + 0.5, bar.w - 22);
     ctx.restore();
   }
 
@@ -6206,28 +6663,7 @@
    * @returns {object}
    */
   function getBlueprintPanelRect(width, height) {
-    const w = Math.round(Math.max(156, Math.min(width * 0.19, 236)));
-    const h = Math.round(Math.min(Math.max(118, w * 0.74), height * 0.34));
-    const x = 16;
-    const estControlsLeft = (width - Math.min(width - 24, 590)) * 0.5;
-    const y = x + w + 14 < estControlsLeft ? 16 : 52;
-    const headerH = Math.round(Math.max(20, h * 0.15));
-    const footerH = Math.round(Math.max(18, h * 0.13));
-    const padX = Math.round(Math.max(10, w * 0.06));
-    const padY = 6;
-
-    return {
-      x,
-      y,
-      w,
-      h,
-      headerH,
-      footerH,
-      plotX: x + padX,
-      plotY: y + headerH + padY,
-      plotW: Math.max(40, w - padX * 2),
-      plotH: Math.max(40, h - headerH - footerH - padY * 2)
-    };
+    return getHudLayout(width, height).blueprint;
   }
 
   /**
@@ -6542,7 +6978,7 @@
   }
 
   /**
-   * Draws the technical miniature blueprint UI panel neatly on screen.
+   * Draws the technical miniature blueprint & trace status panel neatly on screen.
    * @param {CanvasRenderingContext2D} ctx
    * @param {number} width
    * @param {number} height
@@ -6554,6 +6990,12 @@
     }
 
     const rect = getBlueprintPanelRect(width, height);
+    const hud = engine.hud;
+    const progress = getBlueprintProgress(bp);
+    const remaining = Math.max(0, progress.total - progress.completed);
+    const smoothRatio = hud ? hud.blueprintProgressSmooth : progress.ratio;
+    const pulse = 0.78 + 0.22 * Math.sin(engine.totalTime * 4.0);
+
     const plotRect = {
       x: rect.plotX,
       y: rect.plotY,
@@ -6561,58 +7003,28 @@
       h: rect.plotH
     };
 
+    drawHudPanelFrame(ctx, rect, {
+      topColor: PALETTE.blueprintBgTop,
+      bottomColor: PALETTE.blueprintBgBottom,
+      borderColor: bp.isComplete
+        ? `rgba(116, 246, 255, ${0.9 * pulse})`
+        : bp.isProjected
+          ? "rgba(86, 224, 255, 0.78)"
+          : PALETTE.blueprintBorder,
+      bracketColor: bp.isComplete ? "#d6fbff" : "#96ecff",
+      glowColor: bp.isComplete ? "rgba(76, 224, 255, 0.45)" : "rgba(0, 0, 0, 0)",
+      glowBlur: bp.isComplete ? 14 : 0
+    });
+
     ctx.save();
 
-    // Soft outer backdrop shadow so the dark-blue blueprint pops cleanly.
-    ctx.shadowColor = "rgba(2, 6, 14, 0.78)";
-    ctx.shadowBlur = 16;
-    ctx.shadowOffsetY = 4;
-
-    const panelGrad = ctx.createLinearGradient(rect.x, rect.y, rect.x, rect.y + rect.h);
-    panelGrad.addColorStop(0, PALETTE.blueprintBgTop);
-    panelGrad.addColorStop(1, PALETTE.blueprintBgBottom);
-    ctx.fillStyle = panelGrad;
-    ctx.beginPath();
-    ctx.roundRect(rect.x, rect.y, rect.w, rect.h, 8);
-    ctx.fill();
-
-    ctx.shadowBlur = 0;
-    ctx.shadowOffsetY = 0;
-
-    // Outer technical cyan border.
-    ctx.strokeStyle = PALETTE.blueprintBorder;
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-
-    // Corner registration bracket accents.
-    const cLen = 7;
-    ctx.strokeStyle = "#b4f5ff";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(rect.x + 2, rect.y + cLen + 2);
-    ctx.lineTo(rect.x + 2, rect.y + 2);
-    ctx.lineTo(rect.x + cLen + 2, rect.y + 2);
-
-    ctx.moveTo(rect.x + rect.w - cLen - 2, rect.y + 2);
-    ctx.lineTo(rect.x + rect.w - 2, rect.y + 2);
-    ctx.lineTo(rect.x + rect.w - 2, rect.y + cLen + 2);
-
-    ctx.moveTo(rect.x + 2, rect.y + rect.h - cLen - 2);
-    ctx.lineTo(rect.x + 2, rect.y + rect.h - 2);
-    ctx.lineTo(rect.x + cLen + 2, rect.y + rect.h - 2);
-
-    ctx.moveTo(rect.x + rect.w - cLen - 2, rect.y + rect.h - 2);
-    ctx.lineTo(rect.x + rect.w - 2, rect.y + rect.h - 2);
-    ctx.lineTo(rect.x + rect.w - 2, rect.y + rect.h - cLen - 2);
-    ctx.stroke();
-
-    // Header divider & labels ("MINI BLUEPRINT" + scale indicator).
+    // Header divider & labels ("MINI BLUEPRINT" + active scale badge).
     const headerBottom = rect.y + rect.headerH;
-    ctx.strokeStyle = "rgba(74, 218, 255, 0.3)";
+    ctx.strokeStyle = "rgba(74, 218, 255, 0.28)";
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(rect.x + 6, headerBottom);
-    ctx.lineTo(rect.x + rect.w - 6, headerBottom);
+    ctx.moveTo(rect.x + 8, headerBottom);
+    ctx.lineTo(rect.x + rect.w - 8, headerBottom);
     ctx.stroke();
 
     const titleFont = Math.max(9, Math.min(11, rect.w * 0.048));
@@ -6622,8 +7034,8 @@
     ctx.textBaseline = "middle";
     ctx.fillText(bp.title, rect.x + 10, rect.y + rect.headerH * 0.5 + 0.5);
 
-    ctx.fillStyle = "rgba(122, 232, 255, 0.9)";
-    ctx.font = `600 ${Math.max(8.5, titleFont - 1)}px "Consolas", "Courier New", monospace`;
+    ctx.fillStyle = bp.isProjected ? "#9ef6ff" : "rgba(122, 232, 255, 0.9)";
+    ctx.font = `700 ${Math.max(8, titleFont - 1.5)}px "Consolas", "Courier New", monospace`;
     ctx.textAlign = "right";
     ctx.fillText(`1:${bp.scaleFactor}`, rect.x + rect.w - 10, rect.y + rect.headerH * 0.5 + 0.5);
 
@@ -6640,129 +7052,259 @@
       isMini: true
     });
 
-    // Footer divider & dimension/scale indicator bar.
+    // Footer divider, animated trace bar, completed/remaining readout, and scale status.
     const footerTop = rect.y + rect.h - rect.footerH;
-    ctx.strokeStyle = "rgba(74, 218, 255, 0.25)";
+    ctx.strokeStyle = "rgba(74, 218, 255, 0.24)";
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(rect.x + 6, footerTop);
-    ctx.lineTo(rect.x + rect.w - 6, footerTop);
+    ctx.moveTo(rect.x + 8, footerTop);
+    ctx.lineTo(rect.x + rect.w - 8, footerTop);
     ctx.stroke();
 
-    const progress = getBlueprintProgress(bp);
-    const footerFont = Math.max(8, Math.min(10, rect.w * 0.043));
-    ctx.font = `600 ${footerFont}px "Consolas", "Courier New", monospace`;
-    ctx.fillStyle = bp.isComplete ? "#d8fbff" : "rgba(166, 232, 255, 0.84)";
-    ctx.textAlign = "left";
+    const footerFont = Math.max(7.5, Math.min(9.5, rect.w * 0.042));
+    const row1Y = footerTop + rect.footerH * 0.34;
+    const barY = footerTop + rect.footerH * 0.68;
+
+    ctx.font = `700 ${footerFont}px "Consolas", "Courier New", monospace`;
     ctx.textBaseline = "middle";
-    const leftFooter = bp.isProjected
-      ? (bp.isComplete ? "COMPLETE" : `TRACE ${progress.completed}/${progress.total}`)
-      : `DIM ${bp.widthUnits}x${bp.heightUnits}`;
-    ctx.fillText(leftFooter, rect.x + 10, footerTop + rect.footerH * 0.5);
+    ctx.textAlign = "left";
+    ctx.fillStyle = bp.isComplete ? "#c8fbff" : "rgba(176, 236, 255, 0.92)";
+    const progressLabel = bp.isComplete
+      ? `TRACED ${progress.completed}/${progress.total}`
+      : `${progress.completed}/${progress.total} · ${remaining} LEFT`;
+    ctx.fillText(progressLabel, rect.x + 10, row1Y);
 
     ctx.textAlign = "right";
-    ctx.fillStyle = "rgba(116, 228, 255, 0.9)";
+    ctx.fillStyle = bp.isComplete ? "#8ef8ff" : bp.isProjected ? "#7ee8ff" : "rgba(148, 214, 248, 0.85)";
     ctx.fillText(
-      `SCALE x${bp.scaleFactor}`,
+      bp.isComplete ? "COMPLETE" : bp.isProjected ? `x${bp.scaleFactor} LIVE` : "[T] PROJECT",
       rect.x + rect.w - 10,
-      footerTop + rect.footerH * 0.5
+      row1Y
+    );
+
+    drawHudProgressBar(
+      ctx,
+      rect.x + 10,
+      barY,
+      rect.w - 20,
+      4,
+      smoothRatio,
+      bp.isComplete ? "#8ef8ff" : "#44d4ff",
+      "rgba(16, 44, 72, 0.85)"
     );
 
     ctx.restore();
   }
 
   /**
-   * Draws a compact top-right HUD indicator showing the 3.0-second shadow replay timer,
-   * stability, hazard warning, and mechanism states.
+   * Draws the top-center Player Status Panel showing explorer state, footing, hazards, and prompt readiness.
    * @param {CanvasRenderingContext2D} ctx
    * @param {number} width
+   * @param {number} height
    */
-  function renderShadowStatusUI(ctx, width) {
+  function renderPlayerStatusPanel(ctx, width, height) {
+    const player = engine.player;
+    if (!player) {
+      return;
+    }
+
+    const rect = getHudLayout(width, height).playerStatus;
+    const info = getPlayerSurfaceInfo(player);
+    const hud = engine.hud;
+    const pulse = 0.76 + 0.24 * Math.sin(engine.totalTime * 4.6);
+
+    drawHudPanelFrame(ctx, rect, {
+      borderColor: info.isDanger
+        ? `rgba(255, 118, 52, ${0.9 * pulse})`
+        : player.climb
+          ? `rgba(110, 242, 255, ${0.82 * pulse})`
+          : "rgba(82, 218, 255, 0.54)",
+      bracketColor: info.isDanger ? "#ffc292" : "#b2f6ff",
+      glowColor: info.isDanger ? "rgba(255, 108, 42, 0.4)" : "rgba(72, 214, 255, 0.18)",
+      glowBlur: info.isDanger ? 12 : 6
+    });
+
+    ctx.save();
+
+    // Explorer visor crest icon on left.
+    const crestX = rect.x + 22;
+    const crestY = rect.y + rect.h * 0.46;
+    ctx.fillStyle = "rgba(18, 30, 50, 0.95)";
+    ctx.strokeStyle = info.isDanger ? "#ff8c42" : "#56dfff";
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.arc(crestX, crestY, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Glowing cyan visor slit inside crest facing player direction.
+    const visorShift = (player.facing || 1) * 2.2;
+    ctx.fillStyle = info.isDanger ? "#ff9e58" : `rgba(128, 246, 255, ${pulse})`;
+    ctx.beginPath();
+    ctx.roundRect(crestX - 5.5 + visorShift, crestY - 2, 11, 4, 2);
+    ctx.fill();
+
+    const textLeft = rect.x + 41;
+    const rightMargin = rect.x + rect.w - 11;
+    const rowTopY = rect.y + 15;
+    const rowMidY = rect.y + 32;
+
+    ctx.fillStyle = "#e2f6ff";
+    ctx.font = '700 9.5px "Segoe UI", "Trebuchet MS", sans-serif';
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText("EXPLORER", textLeft, rowTopY);
+
+    ctx.fillStyle = info.isDanger ? "#ffb882" : "#86f0ff";
+    ctx.font = '700 9px "Consolas", "Courier New", monospace';
+    ctx.textAlign = "right";
+    ctx.fillText(info.stateText, rightMargin, rowTopY);
+
+    ctx.textAlign = "left";
+    ctx.fillStyle = info.isDanger ? "#ffad78" : "rgba(186, 226, 246, 0.9)";
+    ctx.font = '600 8.5px "Consolas", "Courier New", monospace';
+    const maxSurfW = rect.stacked ? rect.w - 50 : Math.max(80, rect.w * 0.44);
+    ctx.fillText(info.surfaceText, textLeft, rowMidY, maxSurfW);
+
+    if (!rect.stacked) {
+      ctx.textAlign = "right";
+      ctx.fillStyle = player.climb || (engine.puzzles && engine.puzzles.nearbyInteractableId) || player.nearbyClimbTarget
+        ? "#c8fbff"
+        : "rgba(156, 206, 236, 0.85)";
+      ctx.font = '700 8px "Consolas", "Courier New", monospace';
+      ctx.fillText(info.contextText, rightMargin, rowMidY, Math.max(70, rect.w * 0.42));
+    }
+
+    // Momentum / linkage activity bar along bottom edge of card.
+    const motionRatio = hud ? hud.playerMotionSmooth : 0;
+    drawHudProgressBar(
+      ctx,
+      textLeft,
+      rect.y + rect.h - 10,
+      rect.w - (textLeft - rect.x) - 11,
+      3.5,
+      motionRatio,
+      info.isDanger ? "#ff8a3c" : player.climb ? "#9ef8ff" : "#4cd6ff",
+      "rgba(20, 32, 54, 0.88)"
+    );
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws a top-right Shadow Replay Status card showing exact 3.0s delay, mechanism triggers, and hazards.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} width
+   * @param {number} height
+   */
+  function renderShadowStatusUI(ctx, width, height) {
     const shadow = engine.shadow;
     const sw = engine.shadowWorld;
     if (!shadow) {
       return;
     }
 
-    const pillW = Math.round(Math.max(166, Math.min(width * 0.17, 198)));
-    const pillH = sw ? 54 : 34;
-    const x = width - pillW - 16;
-    const estControlsRight = (width + Math.min(width - 24, 620)) * 0.5;
-    const y = x - 14 > estControlsRight ? 16 : 52;
-    const pulse = 0.72 + 0.28 * Math.sin(engine.totalTime * 4.5);
+    const rect = getHudLayout(width, height || engine.height).shadow;
+    const hud = engine.hud;
+    const pulse = 0.74 + 0.26 * Math.sin(engine.totalTime * 4.5);
     const inHazard = Boolean(sw && sw.activeHazardId);
+    const mechPulse = hud ? hud.shadowMechanismPulse : 0;
+    const triggerLabel = hud ? hud.shadowTriggerLabel : "STANDBY";
+
+    drawHudPanelFrame(ctx, rect, {
+      topColor: "rgba(16, 10, 30, 0.90)",
+      bottomColor: "rgba(10, 7, 22, 0.94)",
+      borderColor: inHazard
+        ? `rgba(255, 114, 46, ${0.92 * pulse})`
+        : mechPulse > 0.1
+          ? `rgba(210, 148, 255, ${0.88 * pulse})`
+          : shadow.active
+            ? "rgba(176, 114, 255, 0.74)"
+            : "rgba(138, 102, 224, 0.5)",
+      bracketColor: inHazard ? "#ffb982" : "#dfc2ff",
+      glowColor: inHazard
+        ? "rgba(255, 96, 36, 0.45)"
+        : mechPulse > 0.1
+          ? "rgba(182, 114, 255, 0.42)"
+          : "rgba(0, 0, 0, 0)",
+      glowBlur: inHazard || mechPulse > 0.1 ? 12 : 0
+    });
 
     ctx.save();
-    ctx.fillStyle = "rgba(14, 9, 26, 0.82)";
-    ctx.strokeStyle = inHazard
-      ? `rgba(255, 134, 56, ${0.88 * pulse})`
-      : shadow.active
-        ? `rgba(176, 114, 255, ${0.72 * pulse})`
-        : "rgba(138, 102, 224, 0.48)";
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.roundRect(x, y, pillW, pillH, 8);
-    ctx.fill();
-    ctx.stroke();
 
     // Status indicator dot.
     ctx.fillStyle = inHazard
-      ? `rgba(255, 146, 62, ${pulse})`
+      ? `rgba(255, 134, 52, ${pulse})`
       : shadow.active
         ? `rgba(196, 134, 255, ${pulse})`
-        : "rgba(128, 224, 255, 0.75)";
+        : "rgba(128, 224, 255, 0.85)";
     ctx.beginPath();
-    ctx.arc(x + 12, y + 11, 3.2, 0, Math.PI * 2);
+    ctx.arc(rect.x + 13, rect.y + 13, 3.4, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.fillStyle = "#ebdfff";
+    ctx.fillStyle = "#efe4ff";
     ctx.font = '700 9.5px "Segoe UI", "Trebuchet MS", sans-serif';
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText("SHADOW ECHO", x + 20, y + 11.5);
+    ctx.fillText("SHADOW ECHO", rect.x + 21, rect.y + 13.5);
 
-    ctx.fillStyle = inHazard ? "#ffb478" : shadow.active ? "#b8f4ff" : "#d4b4ff";
-    ctx.font = '600 9.5px "Consolas", "Courier New", monospace';
+    ctx.fillStyle = inHazard ? "#ffb478" : shadow.active ? "#d8b4ff" : "#96ecff";
+    ctx.font = '700 9px "Consolas", "Courier New", monospace';
     ctx.textAlign = "right";
     ctx.fillText(
-      inHazard ? "HAZARD!" : shadow.active ? "-3.00s" : `IN ${shadow.remainingDelay.toFixed(1)}s`,
-      x + pillW - 10,
-      y + 11.5
+      inHazard
+        ? "THERMAL HAZARD"
+        : shadow.active
+          ? "DELAY -3.00s"
+          : `SYNC ${shadow.remainingDelay.toFixed(1)}s`,
+      rect.x + rect.w - 10,
+      rect.y + 13.5
     );
 
-    // Slim delay / stability progress bar.
-    const barX = x + 10;
-    const barY = y + 23;
-    const barW = pillW - 20;
-    const barH = 3.5;
+    // 3.0s charge / echo stability bar.
     const ratio = !shadow.active
       ? Math.max(0, Math.min(1, 1 - shadow.remainingDelay / shadow.delaySeconds))
       : sw
         ? sw.stability / 100
         : 1;
+    drawHudProgressBar(
+      ctx,
+      rect.x + 10,
+      rect.y + 25,
+      rect.w - 20,
+      4,
+      ratio,
+      inHazard ? "#ff7e36" : shadow.active ? "#b97aff" : "#6ee4ff",
+      "rgba(34, 18, 58, 0.9)"
+    );
 
-    ctx.fillStyle = "rgba(32, 18, 56, 0.9)";
-    ctx.fillRect(barX, barY, barW, barH);
-    ctx.fillStyle = inHazard ? "#ff8c38" : shadow.active ? "#b97aff" : "#6ee4ff";
-    ctx.fillRect(barX, barY, barW * ratio, barH);
+    // Active mechanism trigger indicator row + Vault Gate/Relay states.
+    ctx.font = '700 8px "Consolas", "Courier New", monospace';
+    ctx.textAlign = "left";
+    ctx.fillStyle = mechPulse > 0.1 ? "#f2dbff" : "rgba(198, 174, 240, 0.86)";
+    ctx.fillText(
+      triggerLabel,
+      rect.x + 10,
+      rect.y + 40,
+      rect.w * 0.56
+    );
 
-    // Mechanism summary line inside HUD pill.
     if (sw) {
-      ctx.font = '600 8.5px "Consolas", "Courier New", monospace';
-      ctx.textAlign = "left";
-      ctx.fillStyle = sw.gate.isOpen ? "#9ef4ff" : "rgba(196, 172, 236, 0.85)";
+      ctx.textAlign = "right";
+      ctx.fillStyle = sw.gate.isOpen ? "#9ef4ff" : "rgba(192, 168, 232, 0.8)";
       ctx.fillText(
-        `GATE: ${sw.gate.isOpen ? "OPEN" : "LOCKED"}`,
-        x + 10,
-        y + 40
+        `G:${sw.gate.isOpen ? "OPEN" : "LOCK"} · R:${sw.relay.activated ? "ON" : "OFF"}`,
+        rect.x + rect.w - 10,
+        rect.y + 40
       );
 
-      ctx.textAlign = "right";
-      ctx.fillStyle = sw.relay.activated ? "#b6fbff" : "rgba(196, 172, 236, 0.85)";
+      ctx.textAlign = "left";
+      ctx.fillStyle = inHazard ? "#ffb478" : "rgba(176, 152, 224, 0.78)";
+      ctx.font = '600 7.5px "Segoe UI", "Trebuchet MS", sans-serif';
       ctx.fillText(
-        `RELAY: ${sw.relay.activated ? "ON" : "IDLE"}`,
-        x + pillW - 10,
-        y + 40
+        shadow.active ? `Stability ${Math.round(sw.stability)}%` : `Echo emerges in ${shadow.remainingDelay.toFixed(1)}s`,
+        rect.x + 10,
+        rect.y + 55
       );
     }
 
@@ -6773,8 +7315,9 @@
    * Draws a concise non-intrusive toast banner when the shadow interacts with hazards or mechanisms.
    * @param {CanvasRenderingContext2D} ctx
    * @param {number} width
+   * @param {number} height
    */
-  function renderShadowFeedbackBanner(ctx, width) {
+  function renderShadowFeedbackBanner(ctx, width, height) {
     const sw = engine.shadowWorld;
     if (!sw || sw.feedbackTimer <= 0 || !sw.feedbackMessage) {
       return;
@@ -6783,25 +7326,25 @@
     const alpha = Math.min(1, sw.feedbackTimer * 1.4);
     const isHazard = sw.feedbackTone === "hazard";
     const isSuccess = sw.feedbackTone === "success";
-    const y = 54;
+    const y = getHudLayout(width, height || engine.height).toastBaseY;
 
     ctx.save();
     ctx.globalAlpha = alpha;
-    ctx.font = '700 11px "Segoe UI", "Trebuchet MS", sans-serif';
+    ctx.font = '700 10.5px "Segoe UI", "Trebuchet MS", sans-serif';
     const textW = ctx.measureText(sw.feedbackMessage).width;
     const pillW = Math.min(width - 40, textW + 28);
     const pillX = (width - pillW) * 0.5;
 
     ctx.fillStyle = isHazard
-      ? "rgba(42, 14, 12, 0.88)"
+      ? "rgba(42, 14, 12, 0.9)"
       : isSuccess
-        ? "rgba(12, 24, 42, 0.88)"
-        : "rgba(16, 12, 28, 0.84)";
+        ? "rgba(12, 24, 42, 0.9)"
+        : "rgba(16, 12, 28, 0.88)";
     ctx.strokeStyle = isHazard
-      ? "rgba(255, 134, 56, 0.85)"
+      ? "rgba(255, 134, 56, 0.88)"
       : isSuccess
-        ? "rgba(92, 232, 255, 0.85)"
-        : "rgba(176, 114, 255, 0.75)";
+        ? "rgba(92, 232, 255, 0.88)"
+        : "rgba(176, 114, 255, 0.78)";
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.roundRect(pillX, y, pillW, 24, 12);
@@ -6816,24 +7359,21 @@
   }
 
   /**
-   * Draws a compact top-right Phase 13 puzzle circuits tracker & current step instruction.
+   * Draws the Top-Right Quarry Puzzles card showing stage progress, objective, and clear instructions.
    * @param {CanvasRenderingContext2D} ctx
    * @param {number} width
+   * @param {number} height
    */
-  function renderPuzzleStatusUI(ctx, width) {
+  function renderPuzzleStatusUI(ctx, width, height) {
     const pz = engine.puzzles;
     if (!pz) {
       return;
     }
 
-    const pillW = Math.round(Math.max(166, Math.min(width * 0.17, 198)));
-    const x = width - pillW - 16;
-    const estControlsRight = (width + Math.min(width - 24, 620)) * 0.5;
-    const shadowY = x - 14 > estControlsRight ? 16 : 52;
-    const shadowH = engine.shadowWorld ? 54 : 34;
-    const y = shadowY + shadowH + 8;
-    const pillH = 66;
-    const pulse = 0.75 + 0.25 * Math.sin(engine.totalTime * 3.8);
+    const rect = getHudLayout(width, height || engine.height).puzzles;
+    const hud = engine.hud;
+    const pulse = 0.76 + 0.24 * Math.sin(engine.totalTime * 3.8);
+    const smoothRatio = hud ? hud.puzzleProgressSmooth : pz.solvedCount / pz.stages.length;
 
     const activeStage = pz.stages.find((s) => !s.solved) || null;
     const statusText = pz.allSolved
@@ -6847,50 +7387,66 @@
         ? activeStage.hint
         : "";
 
-    ctx.save();
-    ctx.fillStyle = "rgba(10, 14, 28, 0.82)";
-    ctx.strokeStyle = pz.allSolved
-      ? `rgba(116, 246, 255, ${0.88 * pulse})`
-      : "rgba(86, 212, 248, 0.52)";
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.roundRect(x, y, pillW, pillH, 8);
-    ctx.fill();
-    ctx.stroke();
+    drawHudPanelFrame(ctx, rect, {
+      topColor: "rgba(10, 15, 29, 0.90)",
+      bottomColor: "rgba(7, 10, 21, 0.94)",
+      borderColor: pz.allSolved
+        ? `rgba(116, 246, 255, ${0.9 * pulse})`
+        : "rgba(86, 214, 248, 0.56)",
+      bracketColor: pz.allSolved ? "#d8fbff" : "#96ecff",
+      glowColor: pz.allSolved ? "rgba(92, 232, 255, 0.42)" : "rgba(0, 0, 0, 0)",
+      glowBlur: pz.allSolved ? 14 : 0
+    });
 
-    ctx.fillStyle = pz.allSolved ? "#c8fbff" : "#dcefff";
+    ctx.save();
+
+    ctx.fillStyle = pz.allSolved ? "#d4fbff" : "#dcf0ff";
     ctx.font = '700 9px "Segoe UI", "Trebuchet MS", sans-serif';
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText("QUARRY PUZZLES", x + 10, y + 11.5);
+    ctx.fillText("QUARRY PUZZLES", rect.x + 10, rect.y + 13);
 
-    ctx.fillStyle = pz.allSolved ? "#9ef4ff" : "#b8a6ff";
+    ctx.fillStyle = pz.allSolved ? "#9ef4ff" : "#c6adff";
     ctx.font = '700 9px "Consolas", "Courier New", monospace';
     ctx.textAlign = "right";
-    ctx.fillText(`${pz.solvedCount}/${pz.stages.length}`, x + pillW - 10, y + 11.5);
+    ctx.fillText(`${pz.solvedCount}/${pz.stages.length}`, rect.x + rect.w - 10, rect.y + 13);
 
-    // Three puzzle stage status indicators.
-    const slotW = (pillW - 28) / pz.stages.length;
+    // Smooth completion bar + 3 circuit pips.
+    drawHudProgressBar(
+      ctx,
+      rect.x + 10,
+      rect.y + 24,
+      rect.w - 20,
+      4,
+      smoothRatio,
+      pz.allSolved ? "#94f8ff" : "#56dcff",
+      "rgba(24, 34, 62, 0.88)"
+    );
+
+    const slotW = (rect.w - 28) / pz.stages.length;
     for (let i = 0; i < pz.stages.length; i++) {
       const stage = pz.stages[i];
-      const sx = x + 10 + i * (slotW + 4);
-      const sy = y + 22;
+      const sx = rect.x + 10 + i * (slotW + 4);
+      const sy = rect.y + 31;
       ctx.fillStyle = stage.solved
-        ? `rgba(92, 236, 255, ${0.86 * pulse})`
+        ? `rgba(148, 246, 255, ${0.9 * pulse})`
         : stage === activeStage
-          ? "rgba(176, 118, 255, 0.55)"
-          : "rgba(42, 54, 82, 0.72)";
-      ctx.fillRect(sx, sy, slotW, 4);
+          ? "rgba(182, 122, 255, 0.72)"
+          : "rgba(44, 58, 88, 0.68)";
+      ctx.fillRect(sx, sy, slotW, 2.5);
     }
 
-    ctx.fillStyle = pz.allSolved ? "#9ef4ff" : "#96e8ff";
+    ctx.fillStyle = pz.allSolved ? "#aef7ff" : "#96e8ff";
     ctx.font = '700 8px "Consolas", "Courier New", monospace';
     ctx.textAlign = "left";
-    ctx.fillText(statusText, x + 10, y + 36, pillW - 20);
+    ctx.fillText(statusText, rect.x + 10, rect.y + 43, rect.w - 20);
 
-    ctx.fillStyle = "rgba(210, 228, 245, 0.85)";
+    ctx.fillStyle = "rgba(216, 234, 248, 0.88)";
     ctx.font = '600 7.5px "Segoe UI", "Trebuchet MS", sans-serif';
-    ctx.fillText(hintText, x + 10, y + 51, pillW - 20);
+    const wrapped = wrapHudText(ctx, hintText, rect.w - 20);
+    for (let i = 0; i < wrapped.length; i++) {
+      ctx.fillText(wrapped[i], rect.x + 10, rect.y + 56 + i * 11, rect.w - 20);
+    }
 
     ctx.restore();
   }
@@ -6899,8 +7455,9 @@
    * Draws a concise HUD toast when environmental puzzles lock, activate, or solve.
    * @param {CanvasRenderingContext2D} ctx
    * @param {number} width
+   * @param {number} height
    */
-  function renderPuzzleFeedbackBanner(ctx, width) {
+  function renderPuzzleFeedbackBanner(ctx, width, height) {
     const pz = engine.puzzles;
     if (!pz || pz.feedbackTimer <= 0 || !pz.feedbackMessage) {
       return;
@@ -6912,25 +7469,26 @@
     const hasShadowToast = Boolean(
       engine.shadowWorld && engine.shadowWorld.feedbackTimer > 0 && engine.shadowWorld.feedbackMessage
     );
-    const y = hasShadowToast ? 84 : 54;
+    const baseY = getHudLayout(width, height || engine.height).toastBaseY;
+    const y = hasShadowToast ? baseY + 29 : baseY;
 
     ctx.save();
     ctx.globalAlpha = alpha;
-    ctx.font = '700 11px "Segoe UI", "Trebuchet MS", sans-serif';
+    ctx.font = '700 10.5px "Segoe UI", "Trebuchet MS", sans-serif';
     const textW = ctx.measureText(pz.feedbackMessage).width;
     const pillW = Math.min(width - 40, textW + 28);
     const pillX = (width - pillW) * 0.5;
 
     ctx.fillStyle = isHazard
-      ? "rgba(44, 14, 10, 0.9)"
+      ? "rgba(44, 14, 10, 0.92)"
       : isSuccess
-        ? "rgba(10, 26, 44, 0.9)"
-        : "rgba(14, 14, 28, 0.86)";
+        ? "rgba(10, 26, 44, 0.92)"
+        : "rgba(14, 14, 28, 0.88)";
     ctx.strokeStyle = isHazard
-      ? "rgba(255, 134, 56, 0.88)"
+      ? "rgba(255, 134, 56, 0.9)"
       : isSuccess
-        ? "rgba(92, 236, 255, 0.88)"
-        : "rgba(176, 118, 255, 0.78)";
+        ? "rgba(92, 236, 255, 0.9)"
+        : "rgba(176, 118, 255, 0.8)";
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.roundRect(pillX, y, pillW, 24, 12);
@@ -6960,12 +7518,13 @@
     }
 
     renderMiniatureBlueprintUI(ctx, engine.width, engine.height);
-    renderShadowStatusUI(ctx, engine.width);
-    renderPuzzleStatusUI(ctx, engine.width);
-    renderShadowFeedbackBanner(ctx, engine.width);
-    renderPuzzleFeedbackBanner(ctx, engine.width);
+    renderPlayerStatusPanel(ctx, engine.width, engine.height);
+    renderShadowStatusUI(ctx, engine.width, engine.height);
+    renderPuzzleStatusUI(ctx, engine.width, engine.height);
+    renderShadowFeedbackBanner(ctx, engine.width, engine.height);
+    renderPuzzleFeedbackBanner(ctx, engine.width, engine.height);
     renderBlueprintScalingRays(ctx, engine.width, engine.height);
-    renderControlsHint(ctx, engine.width);
+    renderControlsHint(ctx, engine.width, engine.height);
   }
 
   // Expose minimal read-only state hook for future phases and debugging.
@@ -7080,6 +7639,18 @@
               x: mp.x,
               y: mp.y
             }))
+          }
+        : null,
+    getHudLayout: () => getHudLayout(engine.width, engine.height),
+    getHud: () =>
+      engine.hud
+        ? {
+            blueprintProgressSmooth: engine.hud.blueprintProgressSmooth,
+            shadowActiveSmooth: engine.hud.shadowActiveSmooth,
+            shadowTriggerLabel: engine.hud.shadowTriggerLabel,
+            hazardWarningPulse: engine.hud.hazardWarningPulse,
+            puzzleProgressSmooth: engine.hud.puzzleProgressSmooth,
+            playerSurface: getPlayerSurfaceInfo(engine.player)
           }
         : null
   });
