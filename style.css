@@ -581,3 +581,27 @@ kbd {
   padding: 10px 12px;
   font-size: 12.5px;
 }
+
+.overlay-card {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(82, 226, 255, 0.45) rgba(8, 12, 24, 0.6);
+}
+
+@media (max-height: 700px) {
+  .overlay-card {
+    padding: 18px 22px;
+  }
+
+  .title-divider {
+    margin: 10px auto 12px;
+  }
+
+  .button-stack {
+    gap: 8px;
+  }
+
+  .btn {
+    padding: 9px 16px;
+    font-size: 13px;
+  }
+}
