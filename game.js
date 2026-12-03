@@ -36,7 +36,21 @@
     lavaCore: "#fff0b3",
     lavaBright: "#ff9b29",
     lavaDeep: "#e64812",
-    lavaCrust: "#2b0d09"
+    lavaCrust: "#2b0d09",
+    playerCloakTop: "#1f2433",
+    playerCloakMid: "#121520",
+    playerCloakDark: "#090b12",
+    playerSuit: "#171a26",
+    playerTrim: "#4ee0ff",
+    playerTrimBright: "#c8f8ff",
+    playerBrass: "#c88a4b"
+  });
+
+  const PLAYER_SPAWN = Object.freeze({
+    platformId: "west-shelf",
+    offsetX: 114,
+    width: 34,
+    height: 54
   });
 
   // Single-screen quarry geometry defined in 1280x720 virtual world coordinates.
@@ -176,6 +190,7 @@
     sparks: [],
     ashMotes: [],
     glints: [],
+    player: null,
     state: {
       current: GAME_STATES.BOOT,
       previous: null,
@@ -309,6 +324,57 @@
   }
 
   /**
+   * Creates the custom explorer character anchored on the starting quarry platform.
+   */
+  function createPlayer() {
+    const platform =
+      QUARRY_PLATFORMS.find((p) => p.id === PLAYER_SPAWN.platformId) || QUARRY_PLATFORMS[0];
+
+    engine.player = {
+      x: platform.x + PLAYER_SPAWN.offsetX,
+      y: platform.y,
+      width: PLAYER_SPAWN.width,
+      height: PLAYER_SPAWN.height,
+      facing: 1,
+      anim: {
+        state: "idle",
+        timer: 0,
+        breathPhase: 0,
+        glowPulse: 1,
+        blinkCooldown: 3.4,
+        blinkProgress: 0
+      }
+    };
+  }
+
+  /**
+   * Advances subtle idle breathing, cloak sway, and visor glow cycles.
+   * Structured so future movement/jump states can plug into anim.state cleanly.
+   * @param {number} dt
+   */
+  function updatePlayer(dt) {
+    const player = engine.player;
+    if (!player) {
+      return;
+    }
+
+    const anim = player.anim;
+    anim.timer += dt;
+    anim.breathPhase += dt * 2.3;
+    anim.glowPulse = 0.8 + 0.2 * Math.sin(anim.timer * 3.1);
+
+    if (anim.blinkProgress > 0) {
+      anim.blinkProgress = Math.max(0, anim.blinkProgress - dt * 6.5);
+    } else {
+      anim.blinkCooldown -= dt;
+      if (anim.blinkCooldown <= 0) {
+        anim.blinkProgress = 1;
+        anim.blinkCooldown = 3.2 + Math.random() * 2.8;
+      }
+    }
+  }
+
+  /**
    * Initializes canvas, listeners, initial state, and starts the loop.
    */
   function init() {
@@ -324,6 +390,7 @@
 
     resizeCanvas();
     createAtmosphericParticles();
+    createPlayer();
     window.addEventListener("resize", resizeCanvas);
 
     setState(GAME_STATES.TITLE);
@@ -394,6 +461,8 @@
     for (let i = 0; i < engine.glints.length; i++) {
       engine.glints[i].phase += engine.glints[i].speed * dt;
     }
+
+    updatePlayer(dt);
   }
 
   /**
@@ -992,6 +1061,348 @@
   }
 
   /**
+   * Computes current animation offsets for the player from anim state.
+   * Centralized here so future movement/jump states can drive body parts cleanly.
+   * @param {object} player
+   * @returns {object}
+   */
+  function getPlayerPose(player) {
+    const anim = player.anim;
+    const breath = Math.sin(anim.breathPhase);
+    const blinkCurve = Math.sin(anim.blinkProgress * Math.PI);
+
+    return {
+      breathY: breath * 1.35,
+      headBobY: Math.sin(anim.breathPhase - 0.5) * 1.15,
+      cloakSway: Math.sin(anim.timer * 1.85) * 2.4,
+      armY: Math.sin(anim.breathPhase + 0.4) * 1.05,
+      glow: anim.glowPulse,
+      visorScaleY: Math.max(0.22, 1 - blinkCurve * 0.78)
+    };
+  }
+
+  /**
+   * Draws the contact shadow and subtle vitric reflection directly beneath the player.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {object} pose
+   */
+  function renderPlayerGroundShadow(ctx, pose) {
+    ctx.save();
+
+    const shadowGrad = ctx.createRadialGradient(0, 1, 2, 0, 1, 20);
+    shadowGrad.addColorStop(0, "rgba(2, 3, 6, 0.78)");
+    shadowGrad.addColorStop(0.6, "rgba(2, 3, 6, 0.35)");
+    shadowGrad.addColorStop(1, "rgba(2, 3, 6, 0)");
+    ctx.fillStyle = shadowGrad;
+    ctx.beginPath();
+    ctx.ellipse(0, 1, 20, 5.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const cyanGlow = ctx.createRadialGradient(0, 0, 1, 0, 0, 15);
+    cyanGlow.addColorStop(0, `rgba(78, 224, 255, ${0.24 * pose.glow})`);
+    cyanGlow.addColorStop(1, "rgba(78, 224, 255, 0)");
+    ctx.fillStyle = cyanGlow;
+    ctx.beginPath();
+    ctx.ellipse(0, 0.5, 15, 3.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws the surveyor's compact drafting satchel and crossed brass linkage pins.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {object} pose
+   */
+  function renderPlayerPack(ctx, pose) {
+    const by = pose.breathY * 0.8;
+    ctx.save();
+
+    // Small crossed brass linkage rods extending from the drafting pack.
+    ctx.strokeStyle = PALETTE.playerBrass;
+    ctx.lineWidth = 1.8;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(-10, -34 + by);
+    ctx.lineTo(-16, -44 + by);
+    ctx.moveTo(-15, -36 + by);
+    ctx.lineTo(-7, -43 + by);
+    ctx.stroke();
+
+    // Glowing calibration node at linkage pivot.
+    ctx.fillStyle = `rgba(78, 224, 255, ${0.85 * pose.glow})`;
+    ctx.beginPath();
+    ctx.arc(-12, -39.5 + by, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Satchel housing.
+    ctx.fillStyle = "#10131e";
+    ctx.strokeStyle = "rgba(110, 220, 255, 0.32)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(-14, -34 + by, 8, 15, 2.5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws the character's armored boots and stances on the platform.
+   * @param {CanvasRenderingContext2D} ctx
+   */
+  function renderPlayerLegs(ctx) {
+    ctx.save();
+
+    // Rear leg.
+    ctx.fillStyle = "#0c0e17";
+    ctx.beginPath();
+    ctx.moveTo(-7, -15);
+    ctx.lineTo(-1, -15);
+    ctx.lineTo(-1, -2);
+    ctx.lineTo(-9, -1);
+    ctx.lineTo(-9, -5);
+    ctx.closePath();
+    ctx.fill();
+
+    // Front leg with subtle cyan boot trim.
+    const legGrad = ctx.createLinearGradient(0, -15, 0, 0);
+    legGrad.addColorStop(0, "#1c2132");
+    legGrad.addColorStop(1, "#0d1019");
+    ctx.fillStyle = legGrad;
+    ctx.beginPath();
+    ctx.moveTo(1, -15);
+    ctx.lineTo(7, -15);
+    ctx.lineTo(10, -1);
+    ctx.lineTo(1, -1);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = "rgba(108, 224, 255, 0.45)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(2.5, -5.5);
+    ctx.lineTo(7.5, -5.5);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws the dark explorer tunic, utility belt, flowing obsidian cloak, and glowing details.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {object} pose
+   */
+  function renderPlayerTorsoAndCloak(ctx, pose) {
+    const by = pose.breathY;
+    const sway = pose.cloakSway;
+
+    ctx.save();
+
+    // Inner dark explorer tunic.
+    const suitGrad = ctx.createLinearGradient(-8, -36 + by, 8, -14 + by);
+    suitGrad.addColorStop(0, "#1d2233");
+    suitGrad.addColorStop(1, "#0d0f18");
+    ctx.fillStyle = suitGrad;
+    ctx.beginPath();
+    ctx.moveTo(-7, -35 + by);
+    ctx.lineTo(7, -35 + by);
+    ctx.lineTo(8, -14);
+    ctx.lineTo(-8, -14);
+    ctx.closePath();
+    ctx.fill();
+
+    // Utility belt and brass buckle.
+    ctx.fillStyle = "#19151a";
+    ctx.fillRect(-7.5, -20 + by * 0.5, 15, 3.2);
+    ctx.fillStyle = PALETTE.playerBrass;
+    ctx.fillRect(1.5, -20.2 + by * 0.5, 3.6, 3.6);
+
+    // Layered surveyor mantle/cloak with swaying tail.
+    const cloakGrad = ctx.createLinearGradient(-15, -37 + by, 10, -12 + by);
+    cloakGrad.addColorStop(0, PALETTE.playerCloakTop);
+    cloakGrad.addColorStop(0.55, PALETTE.playerCloakMid);
+    cloakGrad.addColorStop(1, PALETTE.playerCloakDark);
+
+    ctx.fillStyle = cloakGrad;
+    ctx.beginPath();
+    ctx.moveTo(-8, -36 + by);
+    ctx.lineTo(8, -35 + by);
+    ctx.quadraticCurveTo(11, -28 + by, 7, -21 + by);
+    ctx.lineTo(-2, -16 + by * 0.6);
+    ctx.lineTo(-16 + sway * 0.65, -13 + sway * 0.25);
+    ctx.quadraticCurveTo(-15 + sway * 0.3, -26 + by, -8, -36 + by);
+    ctx.closePath();
+    ctx.fill();
+
+    // Crisp cool rim highlight along shoulder & back cloak edge for clarity.
+    ctx.strokeStyle = "rgba(116, 226, 255, 0.52)";
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(-15 + sway * 0.6, -15 + sway * 0.2);
+    ctx.quadraticCurveTo(-14 + sway * 0.25, -27 + by, -8, -36 + by);
+    ctx.lineTo(7.5, -35 + by);
+    ctx.stroke();
+
+    // Subtle warm molten rim reflection along the forward-lower cloak edge.
+    ctx.strokeStyle = "rgba(255, 134, 58, 0.3)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(8, -33 + by);
+    ctx.quadraticCurveTo(10.5, -27 + by, 6.8, -21 + by);
+    ctx.stroke();
+
+    // Glowing cyan drafting-core emblem on chest.
+    const coreX = 3.2;
+    const coreY = -27.5 + by;
+    const coreGlow = ctx.createRadialGradient(coreX, coreY, 0.5, coreX, coreY, 7);
+    coreGlow.addColorStop(0, `rgba(120, 240, 255, ${0.75 * pose.glow})`);
+    coreGlow.addColorStop(1, "rgba(78, 224, 255, 0)");
+    ctx.fillStyle = coreGlow;
+    ctx.beginPath();
+    ctx.arc(coreX, coreY, 7, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = PALETTE.playerTrimBright;
+    ctx.beginPath();
+    ctx.moveTo(coreX, coreY - 2.6);
+    ctx.lineTo(coreX + 2.2, coreY);
+    ctx.lineTo(coreX, coreY + 2.6);
+    ctx.lineTo(coreX - 2.2, coreY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Leading explorer forearm & gauntlet with glowing cyan cuff detail.
+    const armY = pose.armY;
+    ctx.fillStyle = "#161a28";
+    ctx.beginPath();
+    ctx.roundRect(4.5, -26 + armY, 5.2, 10.5, 2.2);
+    ctx.fill();
+
+    ctx.strokeStyle = `rgba(92, 230, 255, ${0.75 * pose.glow})`;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(5, -18.5 + armY);
+    ctx.lineTo(9.2, -18.5 + armY);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws the peaked obsidian surveyor hood/helm and glowing cyan-blue visor.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {object} pose
+   */
+  function renderPlayerHeadAndVisor(ctx, pose) {
+    const hy = pose.headBobY;
+
+    ctx.save();
+    ctx.translate(0, hy);
+
+    // Sculpted obsidian hood silhouette with peaked crest.
+    const hoodGrad = ctx.createLinearGradient(-10, -54, 10, -34);
+    hoodGrad.addColorStop(0, "#272e44");
+    hoodGrad.addColorStop(0.5, "#141826");
+    hoodGrad.addColorStop(1, "#090b12");
+
+    ctx.fillStyle = hoodGrad;
+    ctx.beginPath();
+    ctx.moveTo(-10, -36);
+    ctx.lineTo(-12, -43);
+    ctx.lineTo(-4, -53);
+    ctx.lineTo(4, -55);
+    ctx.lineTo(13, -44);
+    ctx.lineTo(10, -36);
+    ctx.closePath();
+    ctx.fill();
+
+    // Recessed visor shadow cavity.
+    ctx.fillStyle = "#04060b";
+    ctx.beginPath();
+    ctx.moveTo(0, -45.5);
+    ctx.lineTo(10.8, -44);
+    ctx.lineTo(9.6, -37.5);
+    ctx.lineTo(0, -37.5);
+    ctx.closePath();
+    ctx.fill();
+
+    // Cyan-blue visor ambient glow.
+    const visorCenterX = 6.2;
+    const visorCenterY = -41.2;
+    const visorBloom = ctx.createRadialGradient(
+      visorCenterX,
+      visorCenterY,
+      1,
+      visorCenterX,
+      visorCenterY,
+      11
+    );
+    visorBloom.addColorStop(0, `rgba(92, 232, 255, ${0.55 * pose.glow})`);
+    visorBloom.addColorStop(1, "rgba(78, 224, 255, 0)");
+    ctx.fillStyle = visorBloom;
+    ctx.beginPath();
+    ctx.arc(visorCenterX, visorCenterY, 11, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Twin glowing cyan-blue optic eyes/slits inside visor.
+    ctx.save();
+    ctx.translate(visorCenterX, visorCenterY);
+    ctx.scale(1, pose.visorScaleY);
+
+    ctx.fillStyle = PALETTE.playerTrim;
+    ctx.beginPath();
+    ctx.roundRect(-4.6, -1.7, 4.1, 3.2, 1.1);
+    ctx.roundRect(0.8, -1.7, 3.8, 3.2, 1.1);
+    ctx.fill();
+
+    ctx.fillStyle = PALETTE.playerTrimBright;
+    ctx.beginPath();
+    ctx.roundRect(-3.6, -0.9, 2.3, 1.6, 0.7);
+    ctx.roundRect(1.5, -0.9, 2.2, 1.6, 0.7);
+    ctx.fill();
+    ctx.restore();
+
+    // Cool cyan rim highlight along the hood crest for sharp separation.
+    ctx.strokeStyle = "rgba(130, 236, 255, 0.68)";
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(-11.5, -43);
+    ctx.lineTo(-4, -53);
+    ctx.lineTo(4, -55);
+    ctx.lineTo(12.5, -44);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  /**
+   * Renders the custom player character at its world position and facing direction.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {object} player
+   */
+  function renderPlayer(ctx, player) {
+    if (!player) {
+      return;
+    }
+
+    const pose = getPlayerPose(player);
+
+    ctx.save();
+    ctx.translate(player.x, player.y);
+
+    renderPlayerGroundShadow(ctx, pose);
+
+    ctx.scale(player.facing, 1);
+    renderPlayerPack(ctx, pose);
+    renderPlayerLegs(ctx);
+    renderPlayerTorsoAndCloak(ctx, pose);
+    renderPlayerHeadAndVisor(ctx, pose);
+
+    ctx.restore();
+  }
+
+  /**
    * Draws an atmospheric vignette around the viewport perimeter.
    * @param {CanvasRenderingContext2D} ctx
    * @param {number} width
@@ -1035,6 +1446,7 @@
     renderQuarryBackdropWalls(ctx);
     renderLavaFissures(ctx);
     renderObsidianPlatforms(ctx);
+    renderPlayer(ctx, engine.player);
     renderLavaBasin(ctx, visibleLeft, visibleRight, visibleBottom);
     renderWorldParticles(ctx);
 
@@ -1133,7 +1545,16 @@
   window.ObsidianPantograph = Object.freeze({
     GAME_STATES,
     getState: () => engine.state.current,
-    setState
+    setState,
+    getPlayer: () =>
+      engine.player
+        ? {
+            x: engine.player.x,
+            y: engine.player.y,
+            facing: engine.player.facing,
+            animState: engine.player.anim.state
+          }
+        : null
   });
 
   if (document.readyState === "loading") {
