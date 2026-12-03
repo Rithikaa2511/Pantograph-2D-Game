@@ -498,3 +498,86 @@ kbd {
     text-align: left;
   }
 }
+
+.overlay-card--audio {
+  width: min(100%, 490px);
+}
+
+.audio-settings-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  text-align: left;
+  margin-bottom: 18px;
+}
+
+.audio-row {
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: rgba(8, 14, 26, 0.78);
+  border: 1px solid rgba(78, 214, 252, 0.28);
+}
+
+.audio-row__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #dff5ff;
+}
+
+.audio-val {
+  font-family: "Consolas", "Courier New", monospace;
+  font-size: 12px;
+  color: #7ee8ff;
+}
+
+.audio-slider {
+  width: 100%;
+  appearance: none;
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(44, 152, 198, 0.55), rgba(82, 226, 255, 0.85));
+  outline: none;
+  cursor: pointer;
+}
+
+.audio-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #a8f4ff;
+  border: 2px solid #092033;
+  box-shadow: 0 0 10px rgba(82, 226, 255, 0.75);
+  transition: transform 0.14s ease;
+}
+
+.audio-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.14);
+}
+
+.audio-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #a8f4ff;
+  border: 2px solid #092033;
+  box-shadow: 0 0 10px rgba(82, 226, 255, 0.75);
+}
+
+.audio-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.audio-actions .btn {
+  min-width: 0;
+  padding: 10px 12px;
+  font-size: 12.5px;
+}

@@ -24,6 +24,7 @@
           <div class="button-stack">
             <button id="btn-play" class="btn btn--primary" type="button">Play</button>
             <button id="btn-level-select" class="btn btn--secondary" type="button">Level Select</button>
+            <button id="btn-audio-settings" class="btn btn--secondary" type="button">Audio Settings</button>
             <button id="btn-instructions" class="btn btn--secondary" type="button">Instructions</button>
             <button id="btn-credits" class="btn btn--secondary" type="button">Credits</button>
           </div>
@@ -42,6 +43,8 @@
                 <li><kbd>E</kbd> — Flip Switches &amp; Sync Energy Nodes</li>
                 <li><kbd>T</kbd> — Project Miniature Blueprint</li>
                 <li><kbd>Q</kbd> / <kbd>1–6</kbd> + <kbd>F</kbd> — Trace Segments (<kbd>R</kbd> Reset)</li>
+                <li><kbd>V</kbd> — Cycle Visual Effects Quality</li>
+                <li><kbd>M</kbd> — Mute / Unmute Audio</li>
                 <li><kbd>Esc</kbd> or <kbd>P</kbd> — Pause / Resume</li>
               </ul>
             </div>
@@ -123,10 +126,56 @@
         <div class="button-stack">
           <button id="btn-resume" class="btn btn--primary" type="button">Resume</button>
           <button id="btn-pause-restart" class="btn btn--secondary" type="button">Restart</button>
+          <button id="btn-pause-audio" class="btn btn--secondary" type="button">Audio Settings</button>
           <button id="btn-pause-levels" class="btn btn--secondary" type="button">Level Select</button>
           <button id="btn-pause-menu" class="btn btn--ghost" type="button">Main Menu</button>
         </div>
         <p class="shortcut-note">Press <kbd>Esc</kbd> or <kbd>P</kbd> to Resume</p>
+      </div>
+    </section>
+
+    <!-- Sound Settings Overlay -->
+    <section id="screen-audio" class="overlay-screen" role="dialog" aria-label="Sound Settings" hidden>
+      <div class="overlay-card overlay-card--audio">
+        <div id="audio-status-badge" class="card-badge">AUDIO ENGINE · READY</div>
+        <h2 class="overlay-heading">SOUND SETTINGS</h2>
+        <div class="title-divider"></div>
+
+        <div class="audio-settings-grid">
+          <div class="audio-row">
+            <div class="audio-row__head">
+              <label for="audio-master-slider">Master Volume</label>
+              <span id="audio-master-val" class="audio-val">75%</span>
+            </div>
+            <input id="audio-master-slider" class="audio-slider" type="range" min="0" max="100" step="1" value="75">
+          </div>
+
+          <div class="audio-row">
+            <div class="audio-row__head">
+              <label for="audio-music-slider">Music Volume</label>
+              <span id="audio-music-val" class="audio-val">55%</span>
+            </div>
+            <input id="audio-music-slider" class="audio-slider" type="range" min="0" max="100" step="1" value="55">
+          </div>
+
+          <div class="audio-row">
+            <div class="audio-row__head">
+              <label for="audio-sfx-slider">SFX Volume</label>
+              <span id="audio-sfx-val" class="audio-val">85%</span>
+            </div>
+            <input id="audio-sfx-slider" class="audio-slider" type="range" min="0" max="100" step="1" value="85">
+          </div>
+        </div>
+
+        <div class="audio-actions">
+          <button id="btn-audio-mute" class="btn btn--secondary" type="button">Mute Audio</button>
+          <button id="btn-audio-test" class="btn btn--secondary" type="button">Test Sound</button>
+        </div>
+
+        <div class="button-row">
+          <button id="btn-audio-back" class="btn btn--primary" type="button">Back</button>
+        </div>
+        <p class="shortcut-note">Press <kbd>M</kbd> anytime to Mute / Unmute</p>
       </div>
     </section>
 

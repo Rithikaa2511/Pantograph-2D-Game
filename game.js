@@ -6,6 +6,7 @@
     MENU: "menu",
     TITLE: "menu",
     LEVEL_SELECT: "level_select",
+    AUDIO_SETTINGS: "audio_settings",
     PLAYING: "playing",
     PAUSED: "paused",
     LEVEL_COMPLETE: "level_complete",
@@ -14,6 +15,7 @@
   });
 
   const PROGRESS_STORAGE_KEY = "obsidian_pantograph_progress_v1";
+  const AUDIO_STORAGE_KEY = "obsidian_pantograph_audio_v1";
 
   const VFX_QUALITY = Object.freeze({
     HIGH: "high",
@@ -1208,6 +1210,29 @@
     vfx: null,
     vfxQuality: VFX_QUALITY.HIGH,
     audioCtx: null,
+    audio: {
+      ctx: null,
+      unlocked: false,
+      masterGain: null,
+      musicGain: null,
+      sfxGain: null,
+      noiseBuffer: null,
+      settings: {
+        masterVolume: 0.75,
+        musicVolume: 0.55,
+        sfxVolume: 0.85,
+        muted: false
+      },
+      returnState: GAME_STATES.MENU,
+      currentTrack: "silent",
+      stepIndex: 0,
+      nextNoteTime: 0,
+      voiceEndTimes: [],
+      cooldowns: {},
+      ambientTimer: 1.6,
+      footstepTimer: 0,
+      missingFiles: {}
+    },
     ui: null,
     listenersRegistered: false,
     menuSubscreen: "main",
@@ -1266,6 +1291,19 @@
 
     if (nextState === GAME_STATES.MENU) {
       engine.menuSubscreen = "main";
+    }
+
+    syncMusicTrackToState();
+    if (nextState === GAME_STATES.PAUSED && engine.state.previous === GAME_STATES.PLAYING) {
+      playSfx("ui_pause");
+    } else if (nextState === GAME_STATES.PLAYING && engine.state.previous === GAME_STATES.PAUSED) {
+      playSfx("ui_resume");
+    } else if (nextState === GAME_STATES.LEVEL_COMPLETE) {
+      playSfx("level_complete");
+    } else if (nextState === GAME_STATES.VICTORY) {
+      playSfx("victory_fanfare");
+    } else if (nextState === GAME_STATES.GAME_OVER) {
+      playSfx("gameover");
     }
 
     syncOverlayScreens();
@@ -1414,12 +1452,27 @@
     }
 
     const activeTag = document.activeElement && document.activeElement.tagName;
-    if (activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT") {
+    const activeType = document.activeElement && document.activeElement.type;
+    const code = event.code;
+    const key = event.key ? event.key.toLowerCase() : "";
+
+    if (activeTag === "TEXTAREA" || activeTag === "SELECT") {
+      return;
+    }
+    if (activeTag === "INPUT" && activeType !== "range" && code !== "Escape") {
       return;
     }
 
-    const code = event.code;
-    const key = event.key ? event.key.toLowerCase() : "";
+    if (isDown) {
+      unlockAudio();
+    }
+
+    // Global Mute/Unmute toggle [M].
+    if (isDown && !event.repeat && (code === "KeyM" || key === "m")) {
+      toggleMute();
+      event.preventDefault();
+      return;
+    }
 
     // State transition shortcuts (Pause/Resume & Overlay confirm/back).
     if (isDown && !event.repeat && (code === "Escape" || code === "KeyP" || key === "escape" || key === "p")) {
@@ -1433,7 +1486,14 @@
         event.preventDefault();
         return;
       }
+      if (engine.state.current === GAME_STATES.AUDIO_SETTINGS) {
+        playSfx("ui_click");
+        setState(engine.audio.returnState || GAME_STATES.MENU);
+        event.preventDefault();
+        return;
+      }
       if (engine.state.current === GAME_STATES.LEVEL_SELECT && (code === "Escape" || key === "escape")) {
+        playSfx("ui_click");
         setState(engine.levelSelectReturnState || GAME_STATES.MENU);
         event.preventDefault();
         return;
@@ -1576,6 +1636,7 @@
     engine.listenersRegistered = true;
     window.addEventListener("keydown", (event) => handleKeyEvent(event, true));
     window.addEventListener("keyup", (event) => handleKeyEvent(event, false));
+    window.addEventListener("pointerdown", unlockAudio);
     window.addEventListener("blur", resetInputState);
     setupOverlayListeners();
   }
@@ -1813,6 +1874,7 @@
       player.vy = PLAYER_PHYSICS.JUMP_VELOCITY;
       player.onGround = false;
       player.standingPlatformId = null;
+      playSfx("jump");
       spawnVfxBurst(player.x, player.y - 2, 5, {
         kind: "dust",
         color: "dust",
@@ -2032,6 +2094,7 @@
     const seg = pantograph.climbSegments[target.segmentIndex];
     player.anim.climbTilt = getSegmentTilt(seg.a, seg.b);
     syncPlayerToClimbArm(player, pantograph);
+    playSfx("pantograph_grab");
     spawnVfxBurst(target.point.x, target.point.y, 7, {
       kind: "spark",
       color: "cyan",
@@ -2290,6 +2353,7 @@
 
     if (!wasOnGround && player.onGround && preLandVy > 95) {
       const impactScale = Math.min(1.5, preLandVy / 480);
+      playSfx("land", { intensity: impactScale });
       spawnVfxBurst(player.x, player.y - 2, Math.round(5 + impactScale * 3), {
         kind: "dust",
         color: "dust",
@@ -2302,6 +2366,16 @@
         lifeMax: 0.48,
         upwardBias: 18
       });
+    }
+
+    if (player.onGround && !player.climb && Math.abs(player.vx) > 70) {
+      engine.audio.footstepTimer -= dt;
+      if (engine.audio.footstepTimer <= 0) {
+        engine.audio.footstepTimer = 0.29;
+        playSfx("step");
+      }
+    } else {
+      engine.audio.footstepTimer = 0.08;
     }
 
     player.nearbyClimbTarget = findNearestClimbTarget(player);
@@ -2469,7 +2543,14 @@
         }
       }
 
+      const prevProximity = p.proximity;
       p.proximity = moveToward(p.proximity, targetProximity, dt * 2.6);
+      if (prevProximity < 0.5 && p.proximity >= 0.5) {
+        playSfx("pantograph_activate");
+      }
+      if (player && player.climb && player.climb.pantographId === p.id && Math.abs(player.climb.speed) > 16) {
+        playSfx("pantograph_move");
+      }
       p.pulsePhase += dt * (1 + p.proximity * 0.85);
       const puzzleResonance =
         (engine.blueprint && engine.blueprint.isComplete ? 0.14 : 0) +
@@ -2625,6 +2706,7 @@
     bp.rayFlash = 1;
     bp.statusMessage = `PROJECTED AT 1:${bp.scaleFactor} SCALE`;
     bp.statusTimer = 1.6;
+    playSfx("blueprint_project");
   }
 
   /**
@@ -2635,6 +2717,7 @@
     if (!bp) {
       return;
     }
+    playSfx("ui_click");
     for (let i = 0; i < bp.completedSegments.length; i++) {
       bp.completedSegments[i] = false;
       bp.segmentAnim[i] = 0;
@@ -2674,6 +2757,7 @@
       bp.selectedNodeIndex = nodeIndex;
       bp.statusMessage = `SELECTED NODE ${bp.nodes[nodeIndex].id}`;
       bp.statusTimer = 1.4;
+      playSfx("ui_click");
       return { accepted: true, reason: "selected" };
     }
 
@@ -2700,6 +2784,7 @@
       bp.selectedNodeIndex = null;
       bp.statusMessage = `INVALID LINK: ${fromNode.id} \u2014 ${toNode.id}`;
       bp.statusTimer = 1.6;
+      playSfx("blueprint_error");
       return { accepted: false, reason: "invalid-connection" };
     }
 
@@ -2713,6 +2798,7 @@
       bp.selectedNodeIndex = null;
       bp.statusMessage = `ALREADY TRACED: ${fromNode.id} \u2014 ${toNode.id}`;
       bp.statusTimer = 1.4;
+      playSfx("blueprint_error");
       return { accepted: false, reason: "duplicate-connection" };
     }
 
@@ -2748,6 +2834,7 @@
       bp.selectedNodeIndex = null;
       bp.statusMessage = `BLUEPRINT TRACED (1:${bp.scaleFactor} COMPLETE)`;
       bp.statusTimer = 3.0;
+      playSfx("blueprint_complete");
       spawnVfxRing(slateRect.x + slateRect.w * 0.5, slateRect.y + slateRect.h * 0.5, 118, "cyan");
       return { accepted: true, reason: "completed" };
     }
@@ -2755,6 +2842,7 @@
     bp.selectedNodeIndex = hasRemainingSegmentForNode(bp, toIndex) ? toIndex : null;
     bp.statusMessage = `LINKED ${fromNode.id} \u2014 ${toNode.id} (${bp.completedCount}/${bp.primarySegments.length})`;
     bp.statusTimer = 1.6;
+    playSfx("blueprint_node");
     return { accepted: true, reason: "connected" };
   }
 
@@ -3040,9 +3128,13 @@
       return;
     }
 
+    const wasActive = shadow.active;
     shadow.active = true;
     shadow.remainingDelay = 0;
     shadow.opacity = moveToward(shadow.opacity, 0.9, dt * 3.2);
+    if (!wasActive) {
+      playSfx("shadow_appear");
+    }
 
     const sample = sampleShadowHistory(shadow, targetTime);
     shadow.x = sample.x;
@@ -3210,6 +3302,7 @@
             hazard.surgePulse = 1;
             sw.hazardHits += 1;
             sw.stability = Math.max(0, sw.stability - 25);
+            playSfx("shadow_hazard");
 
             if (sw.gate && sw.gate.holdTimer > 0.45) {
               sw.gate.holdTimer = 0.45;
@@ -3237,6 +3330,7 @@
         if (onPlate) {
           if (!sw.plate.shadowInside) {
             sw.plate.shadowInside = true;
+            playSfx("shadow_mechanism");
             setShadowFeedback(
               "SHADOW ACTIVATED ECHO PLATE — VAULT GATE OPEN!",
               "success",
@@ -3263,6 +3357,7 @@
           if (!sw.relay.activated) {
             sw.relay.activated = true;
             sw.relay.pulse = 1;
+            playSfx("shadow_mechanism");
             setShadowFeedback(
               "SHADOW CHARGED VAULT RELAY — CONDUIT UNLOCKED!",
               "success",
@@ -3385,49 +3480,10 @@
   }
 
   /**
-   * Plays a brief crystalline glass-shatter sound via Web Audio API when supported.
+   * Plays a crystalline glass-shatter sound through the Phase 18 Web Audio SFX bus.
    */
   function playGlassShatterSound() {
-    try {
-      const AudioCtor = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtor) {
-        return;
-      }
-      if (!engine.audioCtx) {
-        engine.audioCtx = new AudioCtor();
-      }
-      const ctx = engine.audioCtx;
-      if (ctx.state === "suspended" && typeof ctx.resume === "function") {
-        ctx.resume();
-      }
-
-      const now = ctx.currentTime;
-      const osc1 = ctx.createOscillator();
-      const osc2 = ctx.createOscillator();
-      const gain = ctx.createGain();
-
-      osc1.type = "triangle";
-      osc1.frequency.setValueAtTime(1780, now);
-      osc1.frequency.exponentialRampToValueAtTime(620, now + 0.18);
-
-      osc2.type = "sine";
-      osc2.frequency.setValueAtTime(2640, now);
-      osc2.frequency.exponentialRampToValueAtTime(980, now + 0.14);
-
-      gain.gain.setValueAtTime(0.08, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
-
-      osc1.connect(gain);
-      osc2.connect(gain);
-      gain.connect(ctx.destination);
-
-      osc1.start(now);
-      osc2.start(now);
-      osc1.stop(now + 0.21);
-      osc2.stop(now + 0.21);
-    } catch (_) {
-      // Audio is optional; ignore autoplay or headless environment restrictions.
-    }
+    playSfx("glass_shatter");
   }
 
   /**
@@ -3834,6 +3890,9 @@
     const cond = checkPuzzleCondition(item);
     if (!cond.met) {
       item.lockFlash = 1;
+      if (source === "player") {
+        playSfx("blueprint_error");
+      }
       setPuzzleFeedback(cond.reason, "hazard", 2.4);
       return false;
     }
@@ -3846,6 +3905,7 @@
     if (typeof item.pulse === "number") {
       item.pulse = 1;
     }
+    playSfx(source === "shadow" ? "shadow_mechanism" : "interact");
     const cx = item.x + item.w * 0.5;
     const cy = item.y + item.h * 0.5;
     spawnVfxBurst(cx, cy, 10, {
@@ -4016,6 +4076,7 @@
           plate.active = false;
         } else {
           if (!plate.occupantInside && !plate.latched) {
+            playSfx("interact");
             setPuzzleFeedback(`${plate.label} ENGAGED — LIFT ONLINE!`, "success", 2.4);
           }
           plate.occupantInside = true;
@@ -4107,6 +4168,7 @@
     }
     stage.solved = true;
     stage.completePulse = 1;
+    playSfx("mechanism_solved");
     setPuzzleFeedback(`${stage.title} SOLVED!`, "success", 3.0);
   }
 
@@ -4507,6 +4569,717 @@
   }
 
   // ============================================================================
+  // PHASE 18: SOUND EFFECTS AND BACKGROUND MUSIC SYSTEM (WEB AUDIO API)
+  // ============================================================================
+
+  const AUDIO_LIMITS = Object.freeze({
+    MAX_ACTIVE_VOICES: 12,
+    LOOKAHEAD_SECONDS: 0.22
+  });
+
+  const SFX_COOLDOWNS_MS = Object.freeze({
+    step: 220,
+    pantograph_move: 185,
+    lava_bubble: 1200,
+    volcanic_ambience: 2600,
+    ui_hover: 55,
+    ui_click: 45,
+    blueprint_node: 50,
+    glass_shatter: 90,
+    pantograph_activate: 240,
+    shadow_hazard: 350
+  });
+
+  const MUSIC_TRACK_STEPS = Object.freeze({
+    menu: { stepDuration: 0.56, length: 16 },
+    gameplay: { stepDuration: 0.28, length: 16 },
+    victory: { stepDuration: 0.34, length: 16 },
+    gameover: { stepDuration: 0.62, length: 8 }
+  });
+
+  function clampUnit(value, fallback) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) {
+      return fallback;
+    }
+    return Math.min(1, Math.max(0, num));
+  }
+
+  function setAudioParamAt(param, value, time) {
+    if (!param) {
+      return;
+    }
+    if (typeof param.setValueAtTime === "function") {
+      param.setValueAtTime(value, time);
+    } else {
+      param.value = value;
+    }
+  }
+
+  function rampAudioParamExp(param, value, endTime) {
+    if (!param) {
+      return;
+    }
+    const safeVal = Math.max(0.0001, value);
+    if (typeof param.exponentialRampToValueAtTime === "function") {
+      param.exponentialRampToValueAtTime(safeVal, endTime);
+    } else {
+      param.value = safeVal;
+    }
+  }
+
+  function smoothAudioParam(param, value, time, tau) {
+    if (!param) {
+      return;
+    }
+    if (typeof param.setTargetAtTime === "function") {
+      param.setTargetAtTime(value, time, tau);
+    } else if (typeof param.setValueAtTime === "function") {
+      param.setValueAtTime(value, time);
+    } else {
+      param.value = value;
+    }
+  }
+
+  /**
+   * Loads saved audio preferences from localStorage safely.
+   */
+  function loadAudioSettings() {
+    const settings = engine.audio.settings;
+    try {
+      const storage = typeof localStorage !== "undefined" ? localStorage : null;
+      if (!storage) {
+        return;
+      }
+      const raw = storage.getItem(AUDIO_STORAGE_KEY);
+      if (!raw) {
+        return;
+      }
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") {
+        return;
+      }
+      settings.masterVolume = clampUnit(parsed.masterVolume, 0.75);
+      settings.musicVolume = clampUnit(parsed.musicVolume, 0.55);
+      settings.sfxVolume = clampUnit(parsed.sfxVolume, 0.85);
+      settings.muted = Boolean(parsed.muted);
+    } catch (_) {
+      // Ignore storage errors cleanly.
+    }
+  }
+
+  /**
+   * Persists current audio volume and mute settings to localStorage safely.
+   */
+  function saveAudioSettings() {
+    try {
+      const storage = typeof localStorage !== "undefined" ? localStorage : null;
+      if (!storage) {
+        return;
+      }
+      storage.setItem(AUDIO_STORAGE_KEY, JSON.stringify(engine.audio.settings));
+    } catch (_) {
+      // Ignore quota/private-mode storage errors safely.
+    }
+  }
+
+  /**
+   * Synchronizes HTML Sound Settings sliders, values, mute button, and badge.
+   */
+  function syncAudioSettingsUi() {
+    const ui = engine.ui;
+    const s = engine.audio.settings;
+    if (!ui) {
+      return;
+    }
+
+    const masterPct = Math.round(s.masterVolume * 100);
+    const musicPct = Math.round(s.musicVolume * 100);
+    const sfxPct = Math.round(s.sfxVolume * 100);
+
+    if (ui.audioMasterSlider) {
+      ui.audioMasterSlider.value = String(masterPct);
+    }
+    if (ui.audioMusicSlider) {
+      ui.audioMusicSlider.value = String(musicPct);
+    }
+    if (ui.audioSfxSlider) {
+      ui.audioSfxSlider.value = String(sfxPct);
+    }
+    if (ui.audioMasterVal) {
+      ui.audioMasterVal.textContent = `${masterPct}%`;
+    }
+    if (ui.audioMusicVal) {
+      ui.audioMusicVal.textContent = `${musicPct}%`;
+    }
+    if (ui.audioSfxVal) {
+      ui.audioSfxVal.textContent = `${sfxPct}%`;
+    }
+    if (ui.btnAudioMute) {
+      ui.btnAudioMute.textContent = s.muted ? "Unmute Audio" : "Mute Audio";
+    }
+    if (ui.audioStatusBadge) {
+      ui.audioStatusBadge.textContent = s.muted
+        ? "AUDIO ENGINE · MUTED"
+        : engine.audio.unlocked
+          ? `AUDIO ENGINE · ACTIVE (${engine.audio.currentTrack.toUpperCase()})`
+          : "AUDIO ENGINE · CLICK TO ENABLE";
+    }
+  }
+
+  /**
+   * Updates Web Audio gain buses immediately from settings and pause ducking state.
+   */
+  function applyAudioVolumes() {
+    const audio = engine.audio;
+    if (!audio.ctx || !audio.masterGain || !audio.musicGain || !audio.sfxGain) {
+      return;
+    }
+    const now = audio.ctx.currentTime || 0;
+    const s = audio.settings;
+    const isPaused =
+      engine.state.current === GAME_STATES.PAUSED ||
+      (engine.state.current === GAME_STATES.AUDIO_SETTINGS &&
+        audio.returnState === GAME_STATES.PAUSED);
+    const masterGainVal = s.muted ? 0 : s.masterVolume;
+    const musicDuck = isPaused ? 0.32 : 1;
+
+    smoothAudioParam(audio.masterGain.gain, masterGainVal, now, 0.03);
+    smoothAudioParam(audio.musicGain.gain, s.musicVolume * musicDuck, now, 0.06);
+    smoothAudioParam(audio.sfxGain.gain, s.sfxVolume, now, 0.02);
+  }
+
+  /**
+   * Creates or returns the shared Web Audio Context and master/music/sfx gain graph.
+   * @returns {AudioContext|null}
+   */
+  function ensureAudioContext() {
+    const audio = engine.audio;
+    if (audio.ctx) {
+      return audio.ctx;
+    }
+    try {
+      const AudioCtor = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtor) {
+        return null;
+      }
+      const ctx = new AudioCtor();
+      const masterGain = ctx.createGain();
+      const musicGain = ctx.createGain();
+      const sfxGain = ctx.createGain();
+
+      musicGain.connect(masterGain);
+      sfxGain.connect(masterGain);
+      masterGain.connect(ctx.destination);
+
+      audio.ctx = ctx;
+      engine.audioCtx = ctx;
+      audio.masterGain = masterGain;
+      audio.musicGain = musicGain;
+      audio.sfxGain = sfxGain;
+      applyAudioVolumes();
+      return ctx;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /**
+   * Unlocks Web Audio safely on a valid user gesture in compliance with browser autoplay policies.
+   */
+  function unlockAudio() {
+    const audio = engine.audio;
+    const ctx = ensureAudioContext();
+    if (!ctx) {
+      return false;
+    }
+    try {
+      if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+        const res = ctx.resume();
+        if (res && typeof res.catch === "function") {
+          res.catch(() => {});
+        }
+      }
+      if (!audio.unlocked) {
+        audio.unlocked = true;
+        syncMusicTrackToState();
+      }
+      syncAudioSettingsUi();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /**
+   * Builds or returns a cached 0.4s noise buffer for volcanic ambience, shatter, and footsteps.
+   * @param {AudioContext} ctx
+   * @returns {AudioBuffer|null}
+   */
+  function getNoiseBuffer(ctx) {
+    if (engine.audio.noiseBuffer) {
+      return engine.audio.noiseBuffer;
+    }
+    try {
+      const sampleRate = ctx.sampleRate || 44100;
+      const length = Math.floor(sampleRate * 0.4);
+      const buffer = ctx.createBuffer(1, length, sampleRate);
+      if (buffer && typeof buffer.getChannelData === "function") {
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < length; i++) {
+          data[i] = Math.random() * 2 - 1;
+        }
+      }
+      engine.audio.noiseBuffer = buffer;
+      return buffer;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /**
+   * Updates audio preferences cleanly, applies volumes immediately, and persists to localStorage.
+   * @param {object} partial
+   */
+  function setAudioSettings(partial) {
+    if (!partial || typeof partial !== "object") {
+      return;
+    }
+    const s = engine.audio.settings;
+    if ("masterVolume" in partial) {
+      s.masterVolume = clampUnit(partial.masterVolume, s.masterVolume);
+    }
+    if ("musicVolume" in partial) {
+      s.musicVolume = clampUnit(partial.musicVolume, s.musicVolume);
+    }
+    if ("sfxVolume" in partial) {
+      s.sfxVolume = clampUnit(partial.sfxVolume, s.sfxVolume);
+    }
+    if ("muted" in partial) {
+      s.muted = Boolean(partial.muted);
+    }
+    applyAudioVolumes();
+    saveAudioSettings();
+    syncAudioSettingsUi();
+  }
+
+  /**
+   * Toggles global audio mute/unmute state cleanly and persists the preference.
+   * @returns {boolean} New mute state.
+   */
+  function toggleMute() {
+    unlockAudio();
+    const nextMuted = !engine.audio.settings.muted;
+    setAudioSettings({ muted: nextMuted });
+    if (!nextMuted) {
+      playSfx("ui_click");
+    }
+    if (engine.state.current === GAME_STATES.PLAYING) {
+      setPuzzleFeedback(nextMuted ? "AUDIO MUTED [M]" : "AUDIO UNMUTED [M]", "info", 1.6);
+    }
+    return nextMuted;
+  }
+
+  /**
+   * Opens the Sound Settings overlay panel and remembers where Back should return.
+   * @param {string} [returnState]
+   */
+  function openAudioSettings(returnState) {
+    unlockAudio();
+    engine.audio.returnState = returnState || engine.state.current || GAME_STATES.MENU;
+    setState(GAME_STATES.AUDIO_SETTINGS);
+    syncAudioSettingsUi();
+  }
+
+  /**
+   * Tracks active scheduled audio voices to cap overlaps cleanly.
+   * @param {number} nowSec
+   * @param {number} durationSec
+   * @returns {boolean}
+   */
+  function reserveAudioVoice(nowSec, durationSec) {
+    const endTimes = engine.audio.voiceEndTimes;
+    for (let i = endTimes.length - 1; i >= 0; i--) {
+      if (endTimes[i] <= nowSec) {
+        endTimes.splice(i, 1);
+      }
+    }
+    if (endTimes.length >= AUDIO_LIMITS.MAX_ACTIVE_VOICES) {
+      return false;
+    }
+    endTimes.push(nowSec + durationSec);
+    return true;
+  }
+
+  /**
+   * Emits a shaped oscillator voice connected to the requested Web Audio destination bus.
+   */
+  function spawnAudioTone(ctx, dest, opts) {
+    const now = opts.when !== undefined ? opts.when : ctx.currentTime || 0;
+    const dur = Math.max(0.03, opts.duration || 0.16);
+    if (!opts.bypassLimit && !reserveAudioVoice(now, dur)) {
+      return;
+    }
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = opts.wave || "sine";
+
+    const fStart = Math.max(25, opts.freqStart || 440);
+    const fEnd = Math.max(25, opts.freqEnd || fStart);
+    setAudioParamAt(osc.frequency, fStart, now);
+    if (fEnd !== fStart) {
+      rampAudioParamExp(osc.frequency, fEnd, now + dur);
+    }
+
+    const attack = Math.min(dur * 0.45, opts.attack || 0.008);
+    const peak = Math.max(0.001, opts.gain || 0.12);
+    setAudioParamAt(gain.gain, 0.0001, now);
+    if (typeof gain.gain.linearRampToValueAtTime === "function") {
+      gain.gain.linearRampToValueAtTime(peak, now + attack);
+    } else {
+      setAudioParamAt(gain.gain, peak, now + attack);
+    }
+    rampAudioParamExp(gain.gain, 0.0001, now + dur);
+
+    if (opts.filterFreq && typeof ctx.createBiquadFilter === "function") {
+      const filter = ctx.createBiquadFilter();
+      filter.type = opts.filterType || "lowpass";
+      setAudioParamAt(filter.frequency, opts.filterFreq, now);
+      osc.connect(filter);
+      filter.connect(gain);
+    } else {
+      osc.connect(gain);
+    }
+    gain.connect(dest);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
+  }
+
+  /**
+   * Emits a shaped filtered noise burst connected to the requested Web Audio destination bus.
+   */
+  function spawnAudioNoise(ctx, dest, opts) {
+    const buffer = getNoiseBuffer(ctx);
+    if (!buffer || typeof ctx.createBufferSource !== "function") {
+      return;
+    }
+    const now = opts.when !== undefined ? opts.when : ctx.currentTime || 0;
+    const dur = Math.max(0.03, opts.duration || 0.12);
+    if (!opts.bypassLimit && !reserveAudioVoice(now, dur)) {
+      return;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+
+    const filter = typeof ctx.createBiquadFilter === "function" ? ctx.createBiquadFilter() : null;
+    if (filter) {
+      filter.type = opts.filterType || "bandpass";
+      setAudioParamAt(filter.frequency, opts.filterFreq || 900, now);
+      if (opts.q !== undefined && filter.Q) {
+        setAudioParamAt(filter.Q, opts.q, now);
+      }
+    }
+
+    const gain = ctx.createGain();
+    const peak = Math.max(0.001, opts.gain || 0.08);
+    setAudioParamAt(gain.gain, peak, now);
+    rampAudioParamExp(gain.gain, 0.0001, now + dur);
+
+    if (filter) {
+      src.connect(filter);
+      filter.connect(gain);
+    } else {
+      src.connect(gain);
+    }
+    gain.connect(dest);
+    src.start(now);
+    src.stop(now + dur + 0.02);
+  }
+
+  /**
+   * Plays a procedural Phase 18 sound effect safely with rate-limiting and zero console errors.
+   * Handles optional local audio path failures gracefully without disturbing gameplay.
+   * @param {string} kind
+   * @param {object} [opts]
+   */
+  function playSfx(kind, opts) {
+    try {
+      const audio = engine.audio;
+      if (opts && opts.audioFile && !audio.missingFiles[opts.audioFile]) {
+        if (typeof fetch !== "function") {
+          audio.missingFiles[opts.audioFile] = true;
+        }
+      }
+      if (!audio.unlocked && !(opts && opts.allowPreUnlock)) {
+        return false;
+      }
+      const ctx = ensureAudioContext();
+      if (!ctx || !audio.sfxGain || audio.settings.muted) {
+        return false;
+      }
+
+      const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const cooldown = SFX_COOLDOWNS_MS[kind] || 35;
+      if (audio.cooldowns[kind] && nowMs - audio.cooldowns[kind] < cooldown) {
+        return false;
+      }
+      audio.cooldowns[kind] = nowMs;
+
+      const t = ctx.currentTime || 0;
+      const dest = audio.sfxGain;
+      const intensity = opts && typeof opts.intensity === "number" ? clampUnit(opts.intensity, 1) : 1;
+
+      switch (kind) {
+        case "jump":
+          spawnAudioTone(ctx, dest, { wave: "triangle", freqStart: 190, freqEnd: 460, duration: 0.14, gain: 0.15 });
+          spawnAudioNoise(ctx, dest, { filterType: "highpass", filterFreq: 1400, duration: 0.08, gain: 0.045 });
+          break;
+        case "land":
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 135, freqEnd: 52, duration: 0.14, gain: 0.14 * Math.max(0.45, intensity) });
+          spawnAudioNoise(ctx, dest, { filterType: "lowpass", filterFreq: 520, duration: 0.09, gain: 0.08 * Math.max(0.45, intensity) });
+          break;
+        case "step":
+          spawnAudioNoise(ctx, dest, { filterType: "bandpass", filterFreq: 680, q: 2.2, duration: 0.045, gain: 0.045 });
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 105, freqEnd: 68, duration: 0.05, gain: 0.04 });
+          break;
+        case "interact":
+          spawnAudioTone(ctx, dest, { wave: "triangle", freqStart: 420, freqEnd: 690, duration: 0.1, gain: 0.13 });
+          break;
+        case "hurt":
+        case "gameover":
+          spawnAudioTone(ctx, dest, { wave: "sawtooth", freqStart: 240, freqEnd: 68, duration: 0.42, gain: 0.16, filterFreq: 780 });
+          spawnAudioTone(ctx, dest, { wave: "triangle", freqStart: 180, freqEnd: 52, duration: 0.46, gain: 0.14, when: t + 0.05 });
+          break;
+        case "pantograph_grab":
+          spawnAudioTone(ctx, dest, { wave: "square", freqStart: 220, freqEnd: 340, duration: 0.09, gain: 0.08, filterFreq: 1100 });
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 620, freqEnd: 880, duration: 0.11, gain: 0.1, when: t + 0.025 });
+          break;
+        case "pantograph_move":
+          spawnAudioTone(ctx, dest, { wave: "triangle", freqStart: 165, freqEnd: 142, duration: 0.065, gain: 0.045, filterFreq: 640 });
+          break;
+        case "pantograph_activate":
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 392, freqEnd: 587, duration: 0.16, gain: 0.11 });
+          spawnAudioTone(ctx, dest, { wave: "triangle", freqStart: 587, freqEnd: 784, duration: 0.18, gain: 0.08, when: t + 0.05 });
+          break;
+        case "mechanism_solved":
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 523.25, freqEnd: 523.25, duration: 0.18, gain: 0.14 });
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 659.25, freqEnd: 659.25, duration: 0.2, gain: 0.14, when: t + 0.07 });
+          spawnAudioTone(ctx, dest, { wave: "triangle", freqStart: 783.99, freqEnd: 783.99, duration: 0.28, gain: 0.13, when: t + 0.14 });
+          break;
+        case "blueprint_project":
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 320, freqEnd: 960, duration: 0.2, gain: 0.11 });
+          spawnAudioNoise(ctx, dest, { filterType: "bandpass", filterFreq: 1900, q: 3, duration: 0.14, gain: 0.04 });
+          break;
+        case "blueprint_node":
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 740, freqEnd: 1080, duration: 0.13, gain: 0.13 });
+          break;
+        case "blueprint_error":
+          spawnAudioTone(ctx, dest, { wave: "sawtooth", freqStart: 220, freqEnd: 145, duration: 0.15, gain: 0.09, filterFreq: 700 });
+          break;
+        case "blueprint_complete":
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 440, freqEnd: 440, duration: 0.22, gain: 0.14 });
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 587.33, freqEnd: 587.33, duration: 0.24, gain: 0.14, when: t + 0.07 });
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 880, freqEnd: 880, duration: 0.34, gain: 0.15, when: t + 0.14 });
+          break;
+        case "shadow_appear":
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 293.66, freqEnd: 440, duration: 0.32, gain: 0.12 });
+          spawnAudioTone(ctx, dest, { wave: "triangle", freqStart: 523.25, freqEnd: 659.25, duration: 0.3, gain: 0.09, when: t + 0.06 });
+          break;
+        case "shadow_mechanism":
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 349.23, freqEnd: 523.25, duration: 0.22, gain: 0.13 });
+          spawnAudioTone(ctx, dest, { wave: "triangle", freqStart: 523.25, freqEnd: 698.46, duration: 0.24, gain: 0.11, when: t + 0.05 });
+          break;
+        case "shadow_hazard":
+          spawnAudioNoise(ctx, dest, { filterType: "bandpass", filterFreq: 1150, q: 2.5, duration: 0.16, gain: 0.09 });
+          spawnAudioTone(ctx, dest, { wave: "sawtooth", freqStart: 195, freqEnd: 120, duration: 0.18, gain: 0.09, filterFreq: 680 });
+          break;
+        case "glass_shatter":
+          spawnAudioTone(ctx, dest, { wave: "triangle", freqStart: 1780, freqEnd: 620, duration: 0.19, gain: 0.12 });
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 2640, freqEnd: 980, duration: 0.15, gain: 0.1, when: t + 0.015 });
+          spawnAudioNoise(ctx, dest, { filterType: "highpass", filterFreq: 2400, duration: 0.16, gain: 0.09 });
+          break;
+        case "lava_bubble":
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 110 + Math.random() * 65, freqEnd: 290 + Math.random() * 90, duration: 0.11, gain: 0.05 });
+          break;
+        case "volcanic_ambience":
+          spawnAudioNoise(ctx, dest, { filterType: "lowpass", filterFreq: 260, duration: 0.36, gain: 0.045 });
+          break;
+        case "ui_hover":
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 780, freqEnd: 920, duration: 0.04, gain: 0.04 });
+          break;
+        case "ui_click":
+          spawnAudioTone(ctx, dest, { wave: "triangle", freqStart: 520, freqEnd: 740, duration: 0.065, gain: 0.09 });
+          break;
+        case "ui_pause":
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 520, freqEnd: 330, duration: 0.14, gain: 0.11 });
+          break;
+        case "ui_resume":
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 350, freqEnd: 580, duration: 0.14, gain: 0.11 });
+          break;
+        case "level_complete":
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 440, freqEnd: 440, duration: 0.16, gain: 0.14 });
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 554.37, freqEnd: 554.37, duration: 0.18, gain: 0.14, when: t + 0.08 });
+          spawnAudioTone(ctx, dest, { wave: "triangle", freqStart: 659.25, freqEnd: 659.25, duration: 0.24, gain: 0.15, when: t + 0.16 });
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 880, freqEnd: 880, duration: 0.38, gain: 0.16, when: t + 0.24 });
+          break;
+        case "victory_fanfare":
+          spawnAudioTone(ctx, dest, { wave: "triangle", freqStart: 293.66, freqEnd: 293.66, duration: 0.26, gain: 0.15 });
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 440, freqEnd: 440, duration: 0.26, gain: 0.15, when: t + 0.1 });
+          spawnAudioTone(ctx, dest, { wave: "sine", freqStart: 587.33, freqEnd: 587.33, duration: 0.3, gain: 0.16, when: t + 0.2 });
+          spawnAudioTone(ctx, dest, { wave: "triangle", freqStart: 880, freqEnd: 880, duration: 0.52, gain: 0.17, when: t + 0.3 });
+          break;
+        default:
+          break;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /**
+   * Resolves which original atmospheric music track corresponds to the current game state.
+   * @param {string} state
+   * @returns {"menu"|"gameplay"|"victory"|"gameover"}
+   */
+  function resolveTargetMusicTrack(state) {
+    if (
+      state === GAME_STATES.PLAYING ||
+      state === GAME_STATES.PAUSED ||
+      (state === GAME_STATES.AUDIO_SETTINGS && engine.audio.returnState === GAME_STATES.PAUSED)
+    ) {
+      return "gameplay";
+    }
+    if (state === GAME_STATES.LEVEL_COMPLETE || state === GAME_STATES.VICTORY) {
+      return "victory";
+    }
+    if (state === GAME_STATES.GAME_OVER) {
+      return "gameover";
+    }
+    return "menu";
+  }
+
+  /**
+   * Switches active music track without duplicating schedulers or overlapping streams.
+   * @param {string} trackName
+   */
+  function setMusicTrack(trackName) {
+    const audio = engine.audio;
+    if (audio.currentTrack === trackName) {
+      return;
+    }
+    audio.currentTrack = trackName;
+    audio.stepIndex = 0;
+    if (audio.ctx) {
+      audio.nextNoteTime = (audio.ctx.currentTime || 0) + 0.04;
+    }
+    syncAudioSettingsUi();
+  }
+
+  /**
+   * Synchronizes the background music track and pause attenuation to current engine state.
+   */
+  function syncMusicTrackToState() {
+    const targetTrack = resolveTargetMusicTrack(engine.state.current);
+    setMusicTrack(targetTrack);
+    applyAudioVolumes();
+  }
+
+  /**
+   * Schedules a single seamless step of original atmospheric music via Web Audio API.
+   * @param {string} trackName
+   * @param {number} stepIdx
+   * @param {number} when
+   */
+  function scheduleMusicStep(trackName, stepIdx, when) {
+    const audio = engine.audio;
+    const ctx = audio.ctx;
+    if (!ctx || !audio.musicGain) {
+      return;
+    }
+    const dest = audio.musicGain;
+
+    if (trackName === "menu") {
+      const drones = [73.42, 0, 0, 0, 87.31, 0, 0, 0, 65.41, 0, 0, 0, 55.0, 0, 0, 0];
+      const bells = [293.66, 0, 440, 0, 349.23, 0, 523.25, 0, 392.0, 0, 440, 0, 329.63, 0, 293.66, 0];
+      if (drones[stepIdx]) {
+        spawnAudioTone(ctx, dest, { wave: "triangle", freqStart: drones[stepIdx], duration: 1.9, attack: 0.25, gain: 0.075, filterFreq: 340, when, bypassLimit: true });
+      }
+      if (bells[stepIdx]) {
+        spawnAudioTone(ctx, dest, { wave: "sine", freqStart: bells[stepIdx], duration: 0.72, attack: 0.03, gain: 0.048, when, bypassLimit: true });
+      }
+      return;
+    }
+
+    if (trackName === "gameplay") {
+      const bass = [73.42, 0, 73.42, 0, 65.41, 0, 65.41, 0, 58.27, 0, 58.27, 0, 55.0, 0, 65.41, 0];
+      const lead = [293.66, 349.23, 440, 349.23, 392.0, 440, 523.25, 440, 293.66, 392.0, 440, 523.25, 440, 392.0, 349.23, 329.63];
+      if (bass[stepIdx]) {
+        spawnAudioTone(ctx, dest, { wave: "sawtooth", freqStart: bass[stepIdx], duration: 0.34, attack: 0.02, gain: 0.055, filterFreq: 260, when, bypassLimit: true });
+      }
+      if (stepIdx % 2 === 0 && lead[stepIdx]) {
+        spawnAudioTone(ctx, dest, { wave: "triangle", freqStart: lead[stepIdx], duration: 0.28, attack: 0.015, gain: 0.042, filterFreq: 1200, when, bypassLimit: true });
+      }
+      if (stepIdx % 4 === 2) {
+        spawnAudioTone(ctx, dest, { wave: "sine", freqStart: lead[stepIdx] * 2, duration: 0.2, attack: 0.01, gain: 0.022, when, bypassLimit: true });
+      }
+      return;
+    }
+
+    if (trackName === "victory") {
+      const roots = [146.83, 0, 0, 0, 174.61, 0, 0, 0, 196.0, 0, 0, 0, 220.0, 0, 0, 0];
+      const arp = [293.66, 369.99, 440, 587.33, 349.23, 440, 523.25, 698.46, 392.0, 493.88, 587.33, 783.99, 440, 554.37, 659.25, 880];
+      if (roots[stepIdx]) {
+        spawnAudioTone(ctx, dest, { wave: "triangle", freqStart: roots[stepIdx], duration: 1.25, attack: 0.08, gain: 0.075, filterFreq: 520, when, bypassLimit: true });
+      }
+      if (arp[stepIdx]) {
+        spawnAudioTone(ctx, dest, { wave: "sine", freqStart: arp[stepIdx], duration: 0.42, attack: 0.02, gain: 0.055, when, bypassLimit: true });
+      }
+      return;
+    }
+
+    if (trackName === "gameover") {
+      const lowNotes = [65.41, 0, 58.27, 0, 55.0, 0, 49.0, 0];
+      if (lowNotes[stepIdx]) {
+        spawnAudioTone(ctx, dest, { wave: "triangle", freqStart: lowNotes[stepIdx], duration: 1.15, attack: 0.14, gain: 0.065, filterFreq: 240, when, bypassLimit: true });
+      }
+    }
+  }
+
+  /**
+   * Advances seamless lookahead background music scheduling and subtle volcanic quarry ambience.
+   * @param {number} dt
+   */
+  function updateAudioSystem(dt) {
+    const audio = engine.audio;
+    if (!audio.unlocked || !audio.ctx) {
+      return;
+    }
+    const trackMeta = MUSIC_TRACK_STEPS[audio.currentTrack];
+    if (trackMeta && !audio.settings.muted) {
+      const now = audio.ctx.currentTime || 0;
+      if (audio.nextNoteTime < now - 0.1) {
+        audio.nextNoteTime = now;
+      }
+      let guard = 0;
+      while (audio.nextNoteTime < now + AUDIO_LIMITS.LOOKAHEAD_SECONDS && guard < 4) {
+        scheduleMusicStep(audio.currentTrack, audio.stepIndex, audio.nextNoteTime);
+        audio.nextNoteTime += trackMeta.stepDuration;
+        audio.stepIndex = (audio.stepIndex + 1) % trackMeta.length;
+        guard++;
+      }
+    }
+
+    if (engine.state.current === GAME_STATES.PLAYING) {
+      audio.ambientTimer -= dt;
+      if (audio.ambientTimer <= 0) {
+        audio.ambientTimer = 1.8 + Math.random() * 2.4;
+        playSfx(Math.random() < 0.65 ? "lava_bubble" : "volcanic_ambience");
+      }
+    }
+  }
+
+  // ============================================================================
   // PHASE 14: HUD STATE & UPDATE LOGIC
   // ============================================================================
 
@@ -4685,6 +5458,7 @@
     engine.ui = {
       screenMenu,
       screenLevels: document.getElementById("screen-levels"),
+      screenAudio: document.getElementById("screen-audio"),
       screenLevelComplete: document.getElementById("screen-level-complete"),
       screenPause: document.getElementById("screen-pause"),
       screenGameOver: document.getElementById("screen-gameover"),
@@ -4695,6 +5469,13 @@
       menuProgressBadge: document.getElementById("menu-progress-badge"),
       levelsProgressBadge: document.getElementById("levels-progress-badge"),
       levelCardsGrid: document.getElementById("level-cards-grid"),
+      audioStatusBadge: document.getElementById("audio-status-badge"),
+      audioMasterSlider: document.getElementById("audio-master-slider"),
+      audioMusicSlider: document.getElementById("audio-music-slider"),
+      audioSfxSlider: document.getElementById("audio-sfx-slider"),
+      audioMasterVal: document.getElementById("audio-master-val"),
+      audioMusicVal: document.getElementById("audio-music-val"),
+      audioSfxVal: document.getElementById("audio-sfx-val"),
       completeBadge: document.getElementById("complete-badge"),
       completeHeading: document.getElementById("complete-heading"),
       completeUnlockNote: document.getElementById("complete-unlock-note"),
@@ -4709,17 +5490,22 @@
       victoryStats: document.getElementById("victory-stats"),
       btnPlay: document.getElementById("btn-play"),
       btnLevelSelect: document.getElementById("btn-level-select"),
+      btnAudioSettings: document.getElementById("btn-audio-settings"),
       btnInstructions: document.getElementById("btn-instructions"),
       btnCredits: document.getElementById("btn-credits"),
       btnInstructionsBack: document.getElementById("btn-instructions-back"),
       btnCreditsBack: document.getElementById("btn-credits-back"),
       btnLevelsBack: document.getElementById("btn-levels-back"),
+      btnAudioMute: document.getElementById("btn-audio-mute"),
+      btnAudioTest: document.getElementById("btn-audio-test"),
+      btnAudioBack: document.getElementById("btn-audio-back"),
       btnContinue: document.getElementById("btn-continue"),
       btnCompleteReplay: document.getElementById("btn-complete-replay"),
       btnCompleteLevels: document.getElementById("btn-complete-levels"),
       btnCompleteMenu: document.getElementById("btn-complete-menu"),
       btnResume: document.getElementById("btn-resume"),
       btnPauseRestart: document.getElementById("btn-pause-restart"),
+      btnPauseAudio: document.getElementById("btn-pause-audio"),
       btnPauseLevels: document.getElementById("btn-pause-levels"),
       btnPauseMenu: document.getElementById("btn-pause-menu"),
       btnRetry: document.getElementById("btn-retry"),
@@ -4772,7 +5558,10 @@
         `<div class="level-card__action">${actionText}</div>`;
 
       if (!isLocked) {
+        card.addEventListener("mouseenter", () => playSfx("ui_hover"));
         card.addEventListener("click", (event) => {
+          unlockAudio();
+          playSfx("ui_click");
           if (event && event.currentTarget && typeof event.currentTarget.blur === "function") {
             event.currentTarget.blur();
           }
@@ -4807,6 +5596,7 @@
     const screenMap = [
       [ui.screenMenu, cur === GAME_STATES.MENU],
       [ui.screenLevels, cur === GAME_STATES.LEVEL_SELECT],
+      [ui.screenAudio, cur === GAME_STATES.AUDIO_SETTINGS],
       [ui.screenLevelComplete, cur === GAME_STATES.LEVEL_COMPLETE],
       [ui.screenPause, cur === GAME_STATES.PAUSED],
       [ui.screenGameOver, cur === GAME_STATES.GAME_OVER],
@@ -5031,7 +5821,10 @@
       if (!btn) {
         return;
       }
+      btn.addEventListener("mouseenter", () => playSfx("ui_hover"));
       btn.addEventListener("click", (event) => {
+        unlockAudio();
+        playSfx("ui_click");
         if (event && event.currentTarget && typeof event.currentTarget.blur === "function") {
           event.currentTarget.blur();
         }
@@ -5039,19 +5832,41 @@
       });
     }
 
+    function bindSlider(slider, key) {
+      if (!slider) {
+        return;
+      }
+      slider.addEventListener("input", () => {
+        const nextVal = Number(slider.value) / 100;
+        unlockAudio();
+        setAudioSettings({ [key]: nextVal });
+      });
+    }
+
     bind(ui.btnPlay, startNewGame);
     bind(ui.btnLevelSelect, () => openLevelSelect(GAME_STATES.MENU));
+    bind(ui.btnAudioSettings, () => openAudioSettings(GAME_STATES.MENU));
     bind(ui.btnInstructions, () => setMenuSubscreen("instructions"));
     bind(ui.btnCredits, () => setMenuSubscreen("credits"));
     bind(ui.btnInstructionsBack, () => setMenuSubscreen("main"));
     bind(ui.btnCreditsBack, () => setMenuSubscreen("main"));
     bind(ui.btnLevelsBack, () => setState(engine.levelSelectReturnState || GAME_STATES.MENU));
+    bind(ui.btnAudioMute, () => toggleMute());
+    bind(ui.btnAudioTest, () => {
+      unlockAudio();
+      playSfx("mechanism_solved", { allowPreUnlock: true });
+    });
+    bind(ui.btnAudioBack, () => setState(engine.audio.returnState || GAME_STATES.MENU));
+    bindSlider(ui.audioMasterSlider, "masterVolume");
+    bindSlider(ui.audioMusicSlider, "musicVolume");
+    bindSlider(ui.audioSfxSlider, "sfxVolume");
     bind(ui.btnContinue, continueToNextLevel);
     bind(ui.btnCompleteReplay, restartGame);
     bind(ui.btnCompleteLevels, () => openLevelSelect(GAME_STATES.MENU));
     bind(ui.btnCompleteMenu, returnToMainMenu);
     bind(ui.btnResume, resumeGame);
     bind(ui.btnPauseRestart, restartGame);
+    bind(ui.btnPauseAudio, () => openAudioSettings(GAME_STATES.PAUSED));
     bind(ui.btnPauseLevels, () => openLevelSelect(GAME_STATES.PAUSED));
     bind(ui.btnPauseMenu, returnToMainMenu);
     bind(ui.btnRetry, retryGame);
@@ -5128,6 +5943,7 @@
     }
 
     loadProgress();
+    loadAudioSettings();
     engine.currentLevelNumber = 1;
     resizeCanvas();
     createPlatforms();
@@ -5144,6 +5960,7 @@
     window.addEventListener("resize", resizeCanvas);
 
     setState(GAME_STATES.MENU);
+    syncAudioSettingsUi();
     engine.lastTimestamp = performance.now();
     engine.rafId = requestAnimationFrame(gameLoop);
   }
@@ -5158,6 +5975,7 @@
     engine.lastTimestamp = timestamp;
 
     update(dt);
+    updateAudioSystem(dt);
     render();
 
     engine.rafId = requestAnimationFrame(gameLoop);
@@ -8531,8 +9349,8 @@
     const bar = layout.controlsBar;
     const label =
       bar.w < 540
-        ? "A/D MOVE  ·  SPACE JUMP  ·  E USE/CLIMB  ·  T PROJECT  ·  V VFX"
-        : `[A/D] MOVE  |  [SPACE] JUMP  |  [E] USE  |  [T] PROJECT  |  [1-6+F] TRACE  |  [R] RESET  |  [V] VFX (${engine.vfxQuality.toUpperCase()})`;
+        ? "A/D MOVE  ·  SPACE JUMP  ·  E USE/CLIMB  ·  T PROJECT  ·  V VFX  ·  M AUDIO"
+        : `[A/D] MOVE  |  [SPACE] JUMP  |  [E] USE  |  [T] PROJECT  |  [1-6+F] TRACE  |  [V] VFX (${engine.vfxQuality.toUpperCase()})  |  [M] ${engine.audio.settings.muted ? "MUTED" : "AUDIO"}`;
     const fontSize = Math.max(9.5, Math.min(bar.w * 0.0155, 11.5));
 
     ctx.save();
@@ -9439,7 +10257,12 @@
       renderTitleScreen(ctx, engine.width, engine.height);
     }
 
-    if (cur !== GAME_STATES.MENU && cur !== GAME_STATES.LEVEL_SELECT && cur !== GAME_STATES.BOOT) {
+    if (
+      cur !== GAME_STATES.MENU &&
+      cur !== GAME_STATES.LEVEL_SELECT &&
+      cur !== GAME_STATES.BOOT &&
+      !(cur === GAME_STATES.AUDIO_SETTINGS && engine.audio.returnState !== GAME_STATES.PAUSED)
+    ) {
       renderMiniatureBlueprintUI(ctx, engine.width, engine.height);
       renderPlayerStatusPanel(ctx, engine.width, engine.height);
       renderShadowStatusUI(ctx, engine.width, engine.height);
@@ -9603,6 +10426,19 @@
     },
     setVfxQuality,
     toggleVfxQuality,
+    getAudioState: () => ({
+      unlocked: engine.audio.unlocked,
+      currentTrack: engine.audio.currentTrack,
+      masterVolume: engine.audio.settings.masterVolume,
+      musicVolume: engine.audio.settings.musicVolume,
+      sfxVolume: engine.audio.settings.sfxVolume,
+      muted: engine.audio.settings.muted,
+      activeVoices: engine.audio.voiceEndTimes.length
+    }),
+    setAudioSettings,
+    toggleMute,
+    openAudioSettings,
+    playSfx,
     getHud: () =>
       engine.hud
         ? {
