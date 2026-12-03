@@ -69,6 +69,9 @@
     GRAVITY: 1500,
     JUMP_VELOCITY: -690,
     MAX_FALL_SPEED: 920,
+    CLIMB_SPEED: 185,
+    CLIMB_GRAB_RADIUS: 58,
+    CLIMB_DETACH_JUMP_FACTOR: 0.9,
     BOUND_LEFT: 78,
     BOUND_RIGHT: 1202,
     BOUND_TOP: 12,
@@ -264,8 +267,10 @@
       left: false,
       right: false,
       up: false,
+      down: false,
       jump: false,
-      jumpBuffered: false
+      jumpBuffered: false,
+      interactBuffered: false
     },
     state: {
       current: GAME_STATES.BOOT,
@@ -406,8 +411,10 @@
     engine.input.left = false;
     engine.input.right = false;
     engine.input.up = false;
+    engine.input.down = false;
     engine.input.jump = false;
     engine.input.jumpBuffered = false;
+    engine.input.interactBuffered = false;
   }
 
   /**
@@ -448,6 +455,21 @@
       engine.input.up = isDown;
       if (code === "ArrowUp" || key === "arrowup") {
         event.preventDefault();
+      }
+      return;
+    }
+
+    if (code === "KeyS" || code === "ArrowDown" || key === "s" || key === "arrowdown") {
+      engine.input.down = isDown;
+      if (code === "ArrowDown" || key === "arrowdown") {
+        event.preventDefault();
+      }
+      return;
+    }
+
+    if (code === "KeyE" || key === "e") {
+      if (isDown && !event.repeat) {
+        engine.input.interactBuffered = true;
       }
       return;
     }
@@ -499,11 +521,15 @@
       onGround: true,
       standingPlatformId: platform.id,
       shadowY: startY,
+      climb: null,
+      nearbyClimbTarget: null,
       anim: {
         state: "idle",
         timer: 0,
         breathPhase: 0,
         walkPhase: 0,
+        climbPhase: 0,
+        climbTilt: 0,
         stride: 0,
         glowPulse: 1,
         blinkCooldown: 3.4,
@@ -754,7 +780,273 @@
   }
 
   /**
-   * Updates idle, walking, and airborne animation timers on the player.
+   * Computes closest point, normalized parameter t in [0, 1], and distance from (px, py) to segment ab.
+   * @param {number} px
+   * @param {number} py
+   * @param {{x: number, y: number}} a
+   * @param {{x: number, y: number}} b
+   * @returns {{x: number, y: number, t: number, dist: number}}
+   */
+  function closestPointOnSegment(px, py, a, b) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    const rawT = lenSq > 0 ? ((px - a.x) * dx + (py - a.y) * dy) / lenSq : 0;
+    const t = Math.max(0, Math.min(1, rawT));
+    const x = a.x + dx * t;
+    const y = a.y + dy * t;
+    return {
+      x,
+      y,
+      t,
+      dist: Math.hypot(px - x, py - y)
+    };
+  }
+
+  /**
+   * Finds the nearest climbable pantograph rod point within grab range of the player.
+   * @param {object} player
+   * @returns {object|null}
+   */
+  function findNearestClimbTarget(player) {
+    const grabX = player.x;
+    const grabY = player.y - player.colliderHeight * 0.52;
+    let best = null;
+
+    for (let i = 0; i < engine.pantographs.length; i++) {
+      const p = engine.pantographs[i];
+      for (let s = 0; s < p.climbSegments.length; s++) {
+        const seg = p.climbSegments[s];
+        const hit = closestPointOnSegment(grabX, grabY, seg.a, seg.b);
+        if (hit.dist <= PLAYER_PHYSICS.CLIMB_GRAB_RADIUS && (!best || hit.dist < best.dist)) {
+          best = {
+            pantographId: p.id,
+            segmentIndex: s,
+            t: hit.t,
+            point: { x: hit.x, y: hit.y },
+            dist: hit.dist
+          };
+        }
+      }
+    }
+
+    return best;
+  }
+
+  /**
+   * Computes an upright-oriented lean angle (radians) matching the slope of segment ab.
+   * @param {{x: number, y: number}} a
+   * @param {{x: number, y: number}} b
+   * @returns {number}
+   */
+  function getSegmentTilt(a, b) {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    if (dy > 0) {
+      dx = -dx;
+      dy = -dy;
+    }
+    const angle = Math.atan2(dx, -dy);
+    return Math.max(-0.55, Math.min(0.55, angle));
+  }
+
+  /**
+   * Syncs player position onto the currently gripped pantograph segment and parameter t.
+   * @param {object} player
+   * @param {object} pantograph
+   */
+  function syncPlayerToClimbArm(player, pantograph) {
+    const seg = pantograph.climbSegments[player.climb.segmentIndex];
+    const cx = seg.a.x + (seg.b.x - seg.a.x) * player.climb.t;
+    const cy = seg.a.y + (seg.b.y - seg.a.y) * player.climb.t;
+    const halfW = player.colliderWidth * 0.5;
+
+    player.x = Math.max(
+      PLAYER_PHYSICS.BOUND_LEFT + halfW,
+      Math.min(PLAYER_PHYSICS.BOUND_RIGHT - halfW, cx)
+    );
+    player.y = Math.max(
+      PLAYER_PHYSICS.BOUND_TOP + player.colliderHeight,
+      Math.min(cy + 26, pantograph.anchorA.y)
+    );
+  }
+
+  /**
+   * Attaches the player cleanly to the target pantograph linkage arm.
+   * @param {object} player
+   * @param {object} target
+   */
+  function attachToLinkage(player, target) {
+    const pantograph = engine.pantographs.find((p) => p.id === target.pantographId);
+    if (!pantograph) {
+      return;
+    }
+
+    player.climb = {
+      pantographId: target.pantographId,
+      segmentIndex: target.segmentIndex,
+      t: target.t,
+      speed: 0
+    };
+    player.nearbyClimbTarget = null;
+    player.vx = 0;
+    player.vy = 0;
+    player.onGround = false;
+    player.standingPlatformId = null;
+
+    const seg = pantograph.climbSegments[target.segmentIndex];
+    player.anim.climbTilt = getSegmentTilt(seg.a, seg.b);
+    syncPlayerToClimbArm(player, pantograph);
+  }
+
+  /**
+   * Safely detaches the player from a linkage arm back into normal movement and collisions.
+   * @param {object} player
+   * @param {boolean} shouldJump
+   * @param {Array} colliders
+   */
+  function detachFromLinkage(player, shouldJump, colliders) {
+    player.climb = null;
+    player.anim.climbTilt = 0;
+
+    // If releasing right beside a supporting platform top, step safely onto its surface.
+    const box = getPlayerCollider(player);
+    for (let i = 0; i < colliders.length; i++) {
+      const c = colliders[i];
+      if (box.x + box.w > c.x && box.x < c.x + c.w && rectsOverlap(box, c)) {
+        if (player.y - c.y <= 34) {
+          player.y = c.y;
+          player.vy = 0;
+          player.onGround = true;
+          player.standingPlatformId = c.id;
+          break;
+        }
+      }
+    }
+
+    if (shouldJump) {
+      const moveDir = (engine.input.right ? 1 : 0) - (engine.input.left ? 1 : 0);
+      player.vy = PLAYER_PHYSICS.JUMP_VELOCITY * PLAYER_PHYSICS.CLIMB_DETACH_JUMP_FACTOR;
+      player.vx = moveDir * PLAYER_PHYSICS.MAX_SPEED * 0.85;
+      player.onGround = false;
+      player.standingPlatformId = null;
+    } else if (!player.onGround) {
+      resolveHorizontalCollisions(player, player.prevX, colliders);
+      resolveVerticalCollisions(player, player.prevY, colliders);
+    }
+  }
+
+  /**
+   * Updates directional climbing movement along and across connected linkage segments.
+   * @param {object} player
+   * @param {number} dt
+   * @param {Array} colliders
+   */
+  function updatePlayerClimbing(player, dt, colliders) {
+    const climb = player.climb;
+    const pantograph = engine.pantographs.find((p) => p.id === climb.pantographId);
+    if (!pantograph) {
+      detachFromLinkage(player, false, colliders);
+      return;
+    }
+
+    if (engine.input.interactBuffered) {
+      engine.input.interactBuffered = false;
+      detachFromLinkage(player, false, colliders);
+      return;
+    }
+
+    if (engine.input.jumpBuffered) {
+      engine.input.jumpBuffered = false;
+      detachFromLinkage(player, true, colliders);
+      return;
+    }
+
+    const inX = (engine.input.right ? 1 : 0) - (engine.input.left ? 1 : 0);
+    const inY = (engine.input.down ? 1 : 0) - (engine.input.up ? 1 : 0);
+    if (inX !== 0) {
+      player.facing = inX;
+    }
+
+    const seg = pantograph.climbSegments[climb.segmentIndex];
+    const dx = seg.b.x - seg.a.x;
+    const dy = seg.b.y - seg.a.y;
+    const segLen = Math.hypot(dx, dy) || 1;
+    const tx = dx / segLen;
+    const ty = dy / segLen;
+
+    climb.speed = 0;
+
+    if (inX !== 0 || inY !== 0) {
+      const inLen = Math.hypot(inX, inY);
+      const ux = inX / inLen;
+      const uy = inY / inLen;
+      const proj = ux * tx + uy * ty;
+
+      if (Math.abs(proj) > 0.14) {
+        const deltaT = (proj * PLAYER_PHYSICS.CLIMB_SPEED * dt) / segLen;
+        climb.t += deltaT;
+        climb.speed = proj * PLAYER_PHYSICS.CLIMB_SPEED;
+
+        if (climb.t > 1) {
+          if (climb.segmentIndex === 0 && pantograph.climbSegments.length > 1) {
+            const nextSeg = pantograph.climbSegments[1];
+            const ndx = nextSeg.b.x - nextSeg.a.x;
+            const ndy = nextSeg.b.y - nextSeg.a.y;
+            const nLen = Math.hypot(ndx, ndy) || 1;
+            const nextProj = ux * (ndx / nLen) + uy * (ndy / nLen);
+
+            if (nextProj > 0.08 || (inY !== 0 && nextProj >= -0.05)) {
+              const overflow = (climb.t - 1) * segLen;
+              climb.segmentIndex = 1;
+              climb.t = Math.min(1, overflow / nLen);
+            } else {
+              climb.t = 1;
+              climb.speed = 0;
+            }
+          } else {
+            climb.t = 1;
+            climb.speed = 0;
+          }
+        } else if (climb.t < 0) {
+          if (climb.segmentIndex === 1) {
+            const prevSeg = pantograph.climbSegments[0];
+            const pdx = prevSeg.b.x - prevSeg.a.x;
+            const pdy = prevSeg.b.y - prevSeg.a.y;
+            const pLen = Math.hypot(pdx, pdy) || 1;
+            const prevProj = ux * (-pdx / pLen) + uy * (-pdy / pLen);
+
+            if (prevProj > 0.08 || (inY !== 0 && prevProj >= -0.05)) {
+              const underflow = -climb.t * segLen;
+              climb.segmentIndex = 0;
+              climb.t = Math.max(0, 1 - underflow / pLen);
+            } else {
+              climb.t = 0;
+              climb.speed = 0;
+            }
+          } else {
+            climb.t = 0;
+            climb.speed = 0;
+          }
+        }
+      }
+    }
+
+    const activeSeg = pantograph.climbSegments[climb.segmentIndex];
+    syncPlayerToClimbArm(player, pantograph);
+    player.anim.climbTilt = moveToward(
+      player.anim.climbTilt,
+      getSegmentTilt(activeSeg.a, activeSeg.b),
+      dt * 7
+    );
+    player.vx = 0;
+    player.vy = 0;
+    player.onGround = false;
+    player.shadowY = findGroundSurfaceBelow(player, colliders);
+  }
+
+  /**
+   * Updates idle, walking, climbing, and airborne animation timers on the player.
    * @param {object} player
    * @param {number} dt
    */
@@ -773,6 +1065,17 @@
         anim.blinkCooldown = 3.2 + Math.random() * 2.8;
       }
     }
+
+    if (player.climb) {
+      anim.state = "climb";
+      if (Math.abs(player.climb.speed) > 8) {
+        anim.climbPhase += dt * 9.5;
+      }
+      anim.stride = moveToward(anim.stride, 0, dt * 10);
+      return;
+    }
+
+    anim.climbTilt = moveToward(anim.climbTilt, 0, dt * 8);
 
     const absVx = Math.abs(player.vx);
     if (!player.onGround) {
@@ -793,7 +1096,7 @@
   }
 
   /**
-   * Updates player movement, gravity, platform/ground/side collisions, and animation state.
+   * Updates player movement, linkage climbing, gravity, collisions, and animation state.
    * @param {number} dt
    */
   function updatePlayer(dt) {
@@ -811,6 +1114,23 @@
     player.prevY = player.y;
 
     const colliders = getEnvironmentColliders();
+
+    if (player.climb) {
+      updatePlayerClimbing(player, dt, colliders);
+      updatePlayerAnimation(player, dt);
+      return;
+    }
+
+    player.nearbyClimbTarget = findNearestClimbTarget(player);
+    if (engine.input.interactBuffered) {
+      engine.input.interactBuffered = false;
+      if (player.nearbyClimbTarget) {
+        attachToLinkage(player, player.nearbyClimbTarget);
+        updatePlayerAnimation(player, dt);
+        return;
+      }
+    }
+
     const moveDir = (engine.input.right ? 1 : 0) - (engine.input.left ? 1 : 0);
 
     applyHorizontalMovement(player, moveDir, dt);
@@ -819,6 +1139,7 @@
     applyVerticalMovement(player, dt);
     resolveVerticalCollisions(player, player.prevY, colliders);
 
+    player.nearbyClimbTarget = findNearestClimbTarget(player);
     player.shadowY = findGroundSurfaceBelow(player, colliders);
     updatePlayerAnimation(player, dt);
   }
@@ -969,11 +1290,15 @@
       let targetProximity = 0;
 
       if (player) {
-        const sensorX = (p.anchorA.x + p.head.x) * 0.5;
-        const sensorY = (p.anchorA.y + p.head.y) * 0.5;
-        const dist = Math.hypot(player.x - sensorX, playerCenterY - sensorY);
-        if (dist < p.proximityRadius) {
-          targetProximity = 1 - dist / p.proximityRadius;
+        if (player.climb && player.climb.pantographId === p.id) {
+          targetProximity = 1;
+        } else {
+          const sensorX = (p.anchorA.x + p.head.x) * 0.5;
+          const sensorY = (p.anchorA.y + p.head.y) * 0.5;
+          const dist = Math.hypot(player.x - sensorX, playerCenterY - sensorY);
+          if (dist < p.proximityRadius) {
+            targetProximity = 1 - dist / p.proximityRadius;
+          }
         }
       }
 
@@ -1093,8 +1418,8 @@
       engine.glints[i].phase += engine.glints[i].speed * dt;
     }
 
-    updatePlayer(dt);
     updatePantographs(dt);
+    updatePlayer(dt);
   }
 
   /**
@@ -1708,6 +2033,8 @@
     const walkBounce = -Math.abs(walkSin) * 2.2 * stride;
     const isAirborne = !player.onGround;
 
+    const isClimbing = Boolean(player.climb);
+
     let legFrontX = walkSin * 5.2 * stride;
     let legRearX = -walkSin * 5.2 * stride;
     let legFrontY = -Math.max(0, -walkCos) * 3.2 * stride;
@@ -1718,7 +2045,18 @@
     let armY = Math.sin(anim.breathPhase + 0.4) * 1.05 * (1 - stride) + walkBounce * 0.6;
     let armSwingX = -walkSin * 3 * stride;
 
-    if (isAirborne) {
+    if (isClimbing) {
+      const climbSin = Math.sin(anim.climbPhase);
+      const climbCos = Math.cos(anim.climbPhase);
+      legFrontX = 2.2 + climbSin * 2.4;
+      legRearX = -2.2 - climbSin * 2.4;
+      legFrontY = -2.6 + Math.max(0, climbCos) * 2.8;
+      legRearY = -2.6 + Math.max(0, -climbCos) * 2.8;
+      bodyTilt = 0;
+      cloakSway = -3.8 + Math.sin(anim.timer * 2.2) * 1.6;
+      armY = -7.5 + climbSin * 4.2;
+      armSwingX = 2.6;
+    } else if (isAirborne) {
       const airRatio = Math.max(-1, Math.min(1, player.vy / 550));
       legFrontX = 2.5;
       legRearX = -3.2;
@@ -1733,8 +2071,13 @@
     const heightAboveGround = Math.max(0, player.shadowY - player.y);
 
     return {
-      breathY: breath * 1.35 * (1 - stride * 0.65) + walkBounce,
-      headBobY: Math.sin(anim.breathPhase - 0.5) * 1.15 * (1 - stride * 0.5) + walkBounce * 0.75,
+      isClimbing,
+      climbTilt: anim.climbTilt,
+      climbPhase: anim.climbPhase,
+      breathY: breath * 1.35 * (1 - stride * 0.65) * (isClimbing ? 0.45 : 1) + walkBounce,
+      headBobY:
+        Math.sin(anim.breathPhase - 0.5) * 1.15 * (1 - stride * 0.5) * (isClimbing ? 0.4 : 1) +
+        walkBounce * 0.75,
       cloakSway,
       armY,
       armSwingX,
@@ -1951,6 +2294,15 @@
     ctx.closePath();
     ctx.fill();
 
+    // Rear gripping arm when climbing on a pantograph rod.
+    if (pose.isClimbing) {
+      const rearArmY = -7.5 - Math.sin(pose.climbPhase) * 4.2;
+      ctx.fillStyle = "#101420";
+      ctx.beginPath();
+      ctx.roundRect(-2.5, -26 + rearArmY, 5, 10, 2.2);
+      ctx.fill();
+    }
+
     // Leading explorer forearm & gauntlet with glowing cyan cuff detail.
     const armY = pose.armY;
     const armX = pose.armSwingX;
@@ -2072,6 +2424,12 @@
     ctx.translate(player.x, player.y);
 
     renderPlayerGroundShadow(ctx, pose);
+
+    if (pose.climbTilt !== 0) {
+      ctx.translate(0, -26);
+      ctx.rotate(pose.climbTilt);
+      ctx.translate(0, 26);
+    }
 
     ctx.scale(player.facing, 1);
     renderPlayerLegs(ctx, pose);
@@ -2397,6 +2755,102 @@
   }
 
   /**
+   * Renders clear visual interaction feedback when near or climbing a pantograph linkage.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {object} player
+   */
+  function renderClimbInteractionFeedback(ctx, player) {
+    if (!player) {
+      return;
+    }
+
+    const pulse = 0.72 + 0.28 * Math.sin(engine.totalTime * 5.2);
+
+    if (player.climb) {
+      const pantograph = engine.pantographs.find((p) => p.id === player.climb.pantographId);
+      if (!pantograph) {
+        return;
+      }
+
+      const seg = pantograph.climbSegments[player.climb.segmentIndex];
+      const gx = seg.a.x + (seg.b.x - seg.a.x) * player.climb.t;
+      const gy = seg.a.y + (seg.b.y - seg.a.y) * player.climb.t;
+
+      ctx.save();
+      ctx.strokeStyle = `rgba(110, 242, 255, ${0.72 * pulse})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(gx, gy, 13, 0, Math.PI * 2);
+      ctx.stroke();
+
+      const badgeY = player.y - 66;
+      ctx.fillStyle = "rgba(8, 11, 18, 0.84)";
+      ctx.strokeStyle = "rgba(78, 224, 255, 0.58)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(player.x - 42, badgeY - 11, 84, 20, 10);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "#d8f8ff";
+      ctx.font = '700 10px "Segoe UI", "Trebuchet MS", sans-serif';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("[E] RELEASE", player.x, badgeY - 0.5);
+      ctx.restore();
+      return;
+    }
+
+    const target = player.nearbyClimbTarget;
+    if (!target) {
+      return;
+    }
+
+    const pantograph = engine.pantographs.find((p) => p.id === target.pantographId);
+    if (pantograph) {
+      const seg = pantograph.climbSegments[target.segmentIndex];
+      ctx.save();
+      ctx.strokeStyle = `rgba(110, 242, 255, ${0.38 * pulse})`;
+      ctx.lineWidth = 14;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(seg.a.x, seg.a.y);
+      ctx.lineTo(seg.b.x, seg.b.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.strokeStyle = `rgba(128, 246, 255, ${0.88 * pulse})`;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(target.point.x, target.point.y, 11 + pulse * 3, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = "rgba(180, 250, 255, 0.9)";
+    ctx.beginPath();
+    ctx.arc(target.point.x, target.point.y, 3.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    const promptX = target.point.x;
+    const promptY = target.point.y - 24;
+    ctx.fillStyle = "rgba(8, 11, 18, 0.88)";
+    ctx.strokeStyle = `rgba(78, 224, 255, ${0.85 * pulse})`;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(promptX - 34, promptY - 10, 68, 20, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "#e8fbff";
+    ctx.font = '700 10.5px "Segoe UI", "Trebuchet MS", sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("[E] GRAB", promptX, promptY + 0.5);
+    ctx.restore();
+  }
+
+  /**
    * Renders all quarry mechanical pantograph assemblies.
    * @param {CanvasRenderingContext2D} ctx
    */
@@ -2452,6 +2906,7 @@
     renderObsidianPlatforms(ctx);
     renderPantographs(ctx);
     renderPlayer(ctx, engine.player);
+    renderClimbInteractionFeedback(ctx, engine.player);
     renderLavaBasin(ctx, visibleLeft, visibleRight, visibleBottom);
     renderWorldParticles(ctx);
 
@@ -2536,7 +2991,8 @@
    * @param {number} width
    */
   function renderControlsHint(ctx, width) {
-    const label = "MOVE: A / D or \u2190 / \u2192   |   JUMP: SPACE   |   UP: W / \u2191";
+    const label =
+      "MOVE: A / D or \u2190 / \u2192   |   JUMP: SPACE   |   GRAB / RELEASE: E   |   CLIMB: W / A / S / D";
     const fontSize = Math.max(10, Math.min(width * 0.012, 13));
     const padX = 16;
     const pillH = fontSize + 14;
@@ -2597,7 +3053,21 @@
             standingPlatformId: engine.player.standingPlatformId,
             shadowY: engine.player.shadowY,
             facing: engine.player.facing,
-            animState: engine.player.anim.state
+            animState: engine.player.anim.state,
+            climb: engine.player.climb
+              ? {
+                  pantographId: engine.player.climb.pantographId,
+                  segmentIndex: engine.player.climb.segmentIndex,
+                  t: engine.player.climb.t
+                }
+              : null,
+            nearbyClimbTarget: engine.player.nearbyClimbTarget
+              ? {
+                  pantographId: engine.player.nearbyClimbTarget.pantographId,
+                  segmentIndex: engine.player.nearbyClimbTarget.segmentIndex,
+                  t: engine.player.nearbyClimbTarget.t
+                }
+              : null
           }
         : null,
     getColliders: getEnvironmentColliders,
