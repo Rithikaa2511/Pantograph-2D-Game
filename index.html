@@ -8,6 +8,129 @@
 </head>
 <body>
   <canvas id="game-canvas" aria-label="Obsidian Pantograph"></canvas>
+
+  <div id="ui-overlay" class="ui-overlay" aria-live="polite">
+    <!-- Main Menu Overlay -->
+    <section id="screen-menu" class="overlay-screen is-active" role="dialog" aria-label="Main Menu">
+      <div class="overlay-card overlay-card--menu">
+        <div class="card-badge">VOLCANIC QUARRY PUZZLE-PLATFORMER</div>
+        <h1 class="game-title">OBSIDIAN PANTOGRAPH</h1>
+        <div class="title-divider"></div>
+
+        <div id="menu-sub-main" class="menu-subview is-visible">
+          <p class="menu-tagline">
+            Scale blueprints across fractured obsidian, climb mechanical linkages, and synchronize with your 3-second temporal echo.
+          </p>
+          <div class="button-stack">
+            <button id="btn-play" class="btn btn--primary" type="button">Play</button>
+            <button id="btn-instructions" class="btn btn--secondary" type="button">Instructions</button>
+            <button id="btn-credits" class="btn btn--secondary" type="button">Credits</button>
+          </div>
+          <p class="shortcut-note">Press <kbd>Enter</kbd> to Start</p>
+        </div>
+
+        <div id="menu-sub-instructions" class="menu-subview" hidden>
+          <h2 class="subview-heading">INSTRUCTIONS</h2>
+          <div class="info-grid">
+            <div class="info-block">
+              <h3>Controls</h3>
+              <ul>
+                <li><kbd>A</kbd> / <kbd>D</kbd> or <kbd>←</kbd> / <kbd>→</kbd> — Move Explorer</li>
+                <li><kbd>Space</kbd> — Jump / Vault off Linkage</li>
+                <li><kbd>E</kbd> + <kbd>W</kbd>/<kbd>S</kbd> — Grab &amp; Climb Pantographs</li>
+                <li><kbd>E</kbd> — Flip Switches &amp; Sync Energy Nodes</li>
+                <li><kbd>T</kbd> — Project Miniature Blueprint</li>
+                <li><kbd>Q</kbd> / <kbd>1–6</kbd> + <kbd>F</kbd> — Trace Segments (<kbd>R</kbd> Reset)</li>
+                <li><kbd>Esc</kbd> or <kbd>P</kbd> — Pause / Resume</li>
+              </ul>
+            </div>
+            <div class="info-block">
+              <h3>Quarry Mechanics</h3>
+              <ul>
+                <li><strong>3-Second Shadow Echo:</strong> Your shadow retraces your path after 3.0s and activates violet echo pads &amp; gates.</li>
+                <li><strong>Fragile Glass:</strong> Glowing cyan glass shelves crack and shatter shortly after contact.</li>
+                <li><strong>Lava Fissures:</strong> Avoid dropping into glowing magma vents or draining Shadow Stability to zero.</li>
+                <li><strong>Victory:</strong> Solve all 3 Quarry Puzzle Circuits to align the Pantograph Array.</li>
+              </ul>
+            </div>
+          </div>
+          <div class="button-row">
+            <button id="btn-instructions-back" class="btn btn--secondary" type="button">Back</button>
+          </div>
+        </div>
+
+        <div id="menu-sub-credits" class="menu-subview" hidden>
+          <h2 class="subview-heading">CREDITS</h2>
+          <div class="credits-list">
+            <div class="credit-item">
+              <span class="credit-role">Game Design &amp; Engineering</span>
+              <span class="credit-val">Obsidian Pantograph Project</span>
+            </div>
+            <div class="credit-item">
+              <span class="credit-role">Rendering &amp; Engine</span>
+              <span class="credit-val">Vanilla JS + HTML5 2D Canvas</span>
+            </div>
+            <div class="credit-item">
+              <span class="credit-role">Kinematics &amp; Audio</span>
+              <span class="credit-val">Custom 2-Link IK &amp; Web Audio Synth</span>
+            </div>
+          </div>
+          <div class="button-row">
+            <button id="btn-credits-back" class="btn btn--secondary" type="button">Back</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Pause Overlay -->
+    <section id="screen-pause" class="overlay-screen" role="dialog" aria-label="Game Paused" hidden>
+      <div class="overlay-card overlay-card--pause">
+        <div class="card-badge">SYSTEM SUSPENDED</div>
+        <h2 class="overlay-heading">PAUSED</h2>
+        <div class="title-divider"></div>
+        <p id="pause-stats" class="overlay-stats">Circuits Solved: 0 / 3 · Blueprint: 0 / 5</p>
+        <div class="button-stack">
+          <button id="btn-resume" class="btn btn--primary" type="button">Resume</button>
+          <button id="btn-pause-restart" class="btn btn--secondary" type="button">Restart</button>
+          <button id="btn-pause-menu" class="btn btn--ghost" type="button">Main Menu</button>
+        </div>
+        <p class="shortcut-note">Press <kbd>Esc</kbd> or <kbd>P</kbd> to Resume</p>
+      </div>
+    </section>
+
+    <!-- Game Over Overlay -->
+    <section id="screen-gameover" class="overlay-screen" role="dialog" aria-label="Game Over" hidden>
+      <div class="overlay-card overlay-card--danger">
+        <div class="card-badge card-badge--danger">QUARRY HAZARD BREACH</div>
+        <h2 class="overlay-heading overlay-heading--danger">GAME OVER</h2>
+        <div class="title-divider title-divider--danger"></div>
+        <p id="gameover-reason" class="overlay-message overlay-message--danger">Consumed by volcanic fissure.</p>
+        <p id="gameover-stats" class="overlay-stats">Circuits Solved: 0 / 3 · Blueprint: 0 / 5</p>
+        <div class="button-stack">
+          <button id="btn-retry" class="btn btn--danger" type="button">Retry</button>
+          <button id="btn-gameover-menu" class="btn btn--ghost" type="button">Main Menu</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Victory Overlay -->
+    <section id="screen-victory" class="overlay-screen" role="dialog" aria-label="Victory" hidden>
+      <div class="overlay-card overlay-card--victory">
+        <div class="card-badge card-badge--victory">HARMONIC CONVERGENCE COMPLETE</div>
+        <h2 class="overlay-heading overlay-heading--victory">VICTORY</h2>
+        <div class="title-divider title-divider--victory"></div>
+        <p id="victory-message" class="overlay-message">
+          All Obsidian Pantograph conduits synchronized across time and glass!
+        </p>
+        <p id="victory-stats" class="overlay-stats">Circuits Solved: 3 / 3 · Blueprint: 5 / 5</p>
+        <div class="button-stack">
+          <button id="btn-victory-restart" class="btn btn--primary" type="button">Restart</button>
+          <button id="btn-victory-menu" class="btn btn--secondary" type="button">Main Menu</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
   <script src="game.js"></script>
 </body>
 </html>

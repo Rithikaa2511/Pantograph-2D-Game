@@ -3,9 +3,12 @@
 
   const GAME_STATES = Object.freeze({
     BOOT: "boot",
-    TITLE: "title",
+    MENU: "menu",
+    TITLE: "menu",
     PLAYING: "playing",
-    PAUSED: "paused"
+    PAUSED: "paused",
+    GAME_OVER: "game_over",
+    VICTORY: "victory"
   });
 
   const CONFIG = Object.freeze({
@@ -518,6 +521,15 @@
     puzzles: null,
     hud: null,
     audioCtx: null,
+    ui: null,
+    listenersRegistered: false,
+    menuSubscreen: "main",
+    runElapsed: 0,
+    outcome: {
+      type: null,
+      reason: "",
+      elapsedSeconds: 0
+    },
     input: {
       left: false,
       right: false,
@@ -540,7 +552,7 @@
   };
 
   /**
-   * Transitions the game to a valid target state.
+   * Transitions the game to a valid target state and syncs overlay screens and inputs cleanly.
    * @param {string} nextState
    */
   function setState(nextState) {
@@ -552,6 +564,18 @@
     engine.state.previous = engine.state.current;
     engine.state.current = nextState;
     engine.state.elapsed = 0;
+
+    if (nextState !== GAME_STATES.PLAYING) {
+      resetInputState();
+    } else if (engine.state.previous !== GAME_STATES.PAUSED) {
+      resetInputState();
+    }
+
+    if (nextState === GAME_STATES.MENU) {
+      engine.menuSubscreen = "main";
+    }
+
+    syncOverlayScreens();
   }
 
   /**
@@ -702,6 +726,52 @@
     const code = event.code;
     const key = event.key ? event.key.toLowerCase() : "";
 
+    // State transition shortcuts (Pause/Resume & Overlay confirm/back).
+    if (isDown && !event.repeat && (code === "Escape" || code === "KeyP" || key === "escape" || key === "p")) {
+      if (engine.state.current === GAME_STATES.PLAYING) {
+        pauseGame();
+        event.preventDefault();
+        return;
+      }
+      if (engine.state.current === GAME_STATES.PAUSED) {
+        resumeGame();
+        event.preventDefault();
+        return;
+      }
+      if (
+        engine.state.current === GAME_STATES.MENU &&
+        (code === "Escape" || key === "escape") &&
+        engine.menuSubscreen !== "main"
+      ) {
+        setMenuSubscreen("main");
+        event.preventDefault();
+        return;
+      }
+    }
+
+    if (isDown && !event.repeat && (code === "Enter" || key === "enter")) {
+      if (engine.state.current === GAME_STATES.MENU && engine.menuSubscreen === "main") {
+        startNewGame();
+        event.preventDefault();
+        return;
+      }
+      if (engine.state.current === GAME_STATES.GAME_OVER) {
+        retryGame();
+        event.preventDefault();
+        return;
+      }
+      if (engine.state.current === GAME_STATES.VICTORY) {
+        restartGame();
+        event.preventDefault();
+        return;
+      }
+    }
+
+    // Prevent gameplay inputs from buffering behind menu, pause, game-over, or victory overlays.
+    if (engine.state.current !== GAME_STATES.PLAYING) {
+      return;
+    }
+
     if (code === "KeyA" || code === "ArrowLeft" || key === "a" || key === "arrowleft") {
       engine.input.left = isDown;
       if (code === "ArrowLeft" || key === "arrowleft") {
@@ -782,19 +852,20 @@
       event.preventDefault();
       return;
     }
-
-    if (isDown && (code === "Enter" || key === "enter") && engine.state.current === GAME_STATES.TITLE) {
-      setState(GAME_STATES.PLAYING);
-    }
   }
 
   /**
-   * Registers keyboard and focus-loss listeners cleanly.
+   * Registers keyboard and focus-loss listeners once cleanly.
    */
   function setupInputListeners() {
+    if (engine.listenersRegistered) {
+      return;
+    }
+    engine.listenersRegistered = true;
     window.addEventListener("keydown", (event) => handleKeyEvent(event, true));
     window.addEventListener("keyup", (event) => handleKeyEvent(event, false));
     window.addEventListener("blur", resetInputState);
+    setupOverlayListeners();
   }
 
   /**
@@ -3428,8 +3499,282 @@
     }
   }
 
+  // ============================================================================
+  // PHASE 15: GAME STATES & OVERLAY CONTROLLER
+  // ============================================================================
+
   /**
-   * Initializes canvas, listeners, initial state, and starts the loop.
+   * Formats elapsed gameplay seconds into mm:ss for Pause, Game Over, and Victory summaries.
+   * @param {number} seconds
+   * @returns {string}
+   */
+  function formatRunTime(seconds) {
+    const safe = Math.max(0, Math.floor(seconds || 0));
+    const mins = Math.floor(safe / 60);
+    const secs = safe % 60;
+    return `${mins}:${secs < 10 ? "0" : ""}${secs}`;
+  }
+
+  /**
+   * Caches optional HTML overlay elements safely (no-op in headless canvas-only tests).
+   */
+  function cacheOverlayDom() {
+    if (engine.ui) {
+      return;
+    }
+    const screenMenu = document.getElementById("screen-menu");
+    if (!screenMenu) {
+      return;
+    }
+    engine.ui = {
+      screenMenu,
+      screenPause: document.getElementById("screen-pause"),
+      screenGameOver: document.getElementById("screen-gameover"),
+      screenVictory: document.getElementById("screen-victory"),
+      subMain: document.getElementById("menu-sub-main"),
+      subInstructions: document.getElementById("menu-sub-instructions"),
+      subCredits: document.getElementById("menu-sub-credits"),
+      pauseStats: document.getElementById("pause-stats"),
+      gameOverReason: document.getElementById("gameover-reason"),
+      gameOverStats: document.getElementById("gameover-stats"),
+      victoryMessage: document.getElementById("victory-message"),
+      victoryStats: document.getElementById("victory-stats"),
+      btnPlay: document.getElementById("btn-play"),
+      btnInstructions: document.getElementById("btn-instructions"),
+      btnCredits: document.getElementById("btn-credits"),
+      btnInstructionsBack: document.getElementById("btn-instructions-back"),
+      btnCreditsBack: document.getElementById("btn-credits-back"),
+      btnResume: document.getElementById("btn-resume"),
+      btnPauseRestart: document.getElementById("btn-pause-restart"),
+      btnPauseMenu: document.getElementById("btn-pause-menu"),
+      btnRetry: document.getElementById("btn-retry"),
+      btnGameOverMenu: document.getElementById("btn-gameover-menu"),
+      btnVictoryRestart: document.getElementById("btn-victory-restart"),
+      btnVictoryMenu: document.getElementById("btn-victory-menu")
+    };
+  }
+
+  /**
+   * Toggles visibility of Main Menu sub-panels ("main", "instructions", "credits").
+   * @param {"main"|"instructions"|"credits"} subscreen
+   */
+  function setMenuSubscreen(subscreen) {
+    const valid = subscreen === "instructions" || subscreen === "credits" ? subscreen : "main";
+    engine.menuSubscreen = valid;
+    syncOverlayScreens();
+  }
+
+  /**
+   * Synchronizes HTML overlay screen visibility and live status text with current engine state.
+   */
+  function syncOverlayScreens() {
+    const ui = engine.ui;
+    if (!ui) {
+      return;
+    }
+
+    const cur = engine.state.current;
+    const screenMap = [
+      [ui.screenMenu, cur === GAME_STATES.MENU],
+      [ui.screenPause, cur === GAME_STATES.PAUSED],
+      [ui.screenGameOver, cur === GAME_STATES.GAME_OVER],
+      [ui.screenVictory, cur === GAME_STATES.VICTORY]
+    ];
+
+    for (let i = 0; i < screenMap.length; i++) {
+      const el = screenMap[i][0];
+      const active = screenMap[i][1];
+      if (!el) {
+        continue;
+      }
+      el.hidden = !active;
+      if (el.classList) {
+        el.classList.toggle("is-active", active);
+      }
+    }
+
+    const subMap = [
+      [ui.subMain, engine.menuSubscreen === "main"],
+      [ui.subInstructions, engine.menuSubscreen === "instructions"],
+      [ui.subCredits, engine.menuSubscreen === "credits"]
+    ];
+    for (let i = 0; i < subMap.length; i++) {
+      const subEl = subMap[i][0];
+      const shown = subMap[i][1];
+      if (!subEl) {
+        continue;
+      }
+      subEl.hidden = !shown;
+      if (subEl.classList) {
+        subEl.classList.toggle("is-visible", shown);
+      }
+    }
+
+    const solvedCount = engine.puzzles ? engine.puzzles.solvedCount : 0;
+    const totalCount = engine.puzzles ? engine.puzzles.stages.length : 3;
+    const bp = engine.blueprint ? getBlueprintProgress(engine.blueprint) : { completed: 0, total: 5 };
+    const statsText = `Circuits Solved: ${solvedCount} / ${totalCount}  ·  Blueprint: ${bp.completed} / ${bp.total}  ·  Time: ${formatRunTime(engine.runElapsed)}`;
+
+    if (ui.pauseStats) {
+      ui.pauseStats.textContent = statsText;
+    }
+    if (ui.gameOverReason) {
+      ui.gameOverReason.textContent =
+        engine.outcome.reason || "Consumed by volcanic quarry hazard.";
+    }
+    if (ui.gameOverStats) {
+      ui.gameOverStats.textContent = statsText;
+    }
+    if (ui.victoryMessage && engine.outcome.reason) {
+      ui.victoryMessage.textContent = engine.outcome.reason;
+    }
+    if (ui.victoryStats) {
+      ui.victoryStats.textContent = statsText;
+    }
+  }
+
+  /**
+   * Resets all interactive quarry entities cleanly for a fresh gameplay run without recreating loops/listeners.
+   */
+  function resetGameplaySession() {
+    engine.totalTime = 0;
+    engine.runElapsed = 0;
+    engine.glassFragments = [];
+    engine.glassSparks = [];
+    engine.outcome = { type: null, reason: "", elapsedSeconds: 0 };
+
+    createPlatforms();
+    createPantographs();
+    createBlueprint();
+    createPlayer();
+    createShadowReplay();
+    createShadowInteractions();
+    createEnvironmentalPuzzles();
+    createHudState();
+    resetInputState();
+  }
+
+  function startNewGame() {
+    resetGameplaySession();
+    setState(GAME_STATES.PLAYING);
+  }
+
+  function pauseGame() {
+    if (engine.state.current === GAME_STATES.PLAYING) {
+      setState(GAME_STATES.PAUSED);
+    }
+  }
+
+  function resumeGame() {
+    if (engine.state.current === GAME_STATES.PAUSED) {
+      setState(GAME_STATES.PLAYING);
+    }
+  }
+
+  function restartGame() {
+    resetGameplaySession();
+    setState(GAME_STATES.PLAYING);
+  }
+
+  function retryGame() {
+    resetGameplaySession();
+    setState(GAME_STATES.PLAYING);
+  }
+
+  function returnToMainMenu() {
+    resetGameplaySession();
+    setState(GAME_STATES.MENU);
+  }
+
+  /**
+   * Registers click listeners for Menu, Pause, Game Over, and Victory buttons once.
+   */
+  function setupOverlayListeners() {
+    cacheOverlayDom();
+    const ui = engine.ui;
+    if (!ui) {
+      return;
+    }
+
+    function bind(btn, handler) {
+      if (!btn) {
+        return;
+      }
+      btn.addEventListener("click", (event) => {
+        if (event && event.currentTarget && typeof event.currentTarget.blur === "function") {
+          event.currentTarget.blur();
+        }
+        handler();
+      });
+    }
+
+    bind(ui.btnPlay, startNewGame);
+    bind(ui.btnInstructions, () => setMenuSubscreen("instructions"));
+    bind(ui.btnCredits, () => setMenuSubscreen("credits"));
+    bind(ui.btnInstructionsBack, () => setMenuSubscreen("main"));
+    bind(ui.btnCreditsBack, () => setMenuSubscreen("main"));
+    bind(ui.btnResume, resumeGame);
+    bind(ui.btnPauseRestart, restartGame);
+    bind(ui.btnPauseMenu, returnToMainMenu);
+    bind(ui.btnRetry, retryGame);
+    bind(ui.btnGameOverMenu, returnToMainMenu);
+    bind(ui.btnVictoryRestart, restartGame);
+    bind(ui.btnVictoryMenu, returnToMainMenu);
+  }
+
+  /**
+   * Evaluates win (all quarry puzzles converged) and loss (lava vent fall / echo collapse) conditions.
+   */
+  function evaluateGameOutcome() {
+    if (engine.state.current !== GAME_STATES.PLAYING) {
+      return;
+    }
+
+    if (engine.puzzles && engine.puzzles.allSolved) {
+      engine.outcome = {
+        type: "victory",
+        reason: "All Obsidian Pantograph conduits synchronized across time and glass!",
+        elapsedSeconds: engine.runElapsed
+      };
+      setState(GAME_STATES.VICTORY);
+      return;
+    }
+
+    const player = engine.player;
+    if (player && !player.climb) {
+      const playerBox = getPlayerCollider(player);
+      for (let i = 0; i < SHADOW_HAZARD_ZONES.length; i++) {
+        const hz = SHADOW_HAZARD_ZONES[i];
+        const magmaPool = {
+          x: hz.x + 6,
+          y: PLAYER_PHYSICS.WORLD_GROUND_Y - 14,
+          w: hz.w - 12,
+          h: 16
+        };
+        if (rectsOverlap(playerBox, magmaPool)) {
+          engine.outcome = {
+            type: "game_over",
+            reason: `Explorer fell into the ${hz.label} magma basin.`,
+            elapsedSeconds: engine.runElapsed
+          };
+          setState(GAME_STATES.GAME_OVER);
+          return;
+        }
+      }
+    }
+
+    if (engine.shadowWorld && engine.shadowWorld.stability <= 0) {
+      engine.outcome = {
+        type: "game_over",
+        reason: "Shadow Echo stability collapsed inside volcanic fissure hazards.",
+        elapsedSeconds: engine.runElapsed
+      };
+      setState(GAME_STATES.GAME_OVER);
+    }
+  }
+
+  /**
+   * Initializes canvas, listeners, initial state, and starts the single main loop.
    */
   function init() {
     engine.canvas = document.getElementById("game-canvas");
@@ -3455,7 +3800,7 @@
     setupInputListeners();
     window.addEventListener("resize", resizeCanvas);
 
-    setState(GAME_STATES.TITLE);
+    setState(GAME_STATES.MENU);
     engine.lastTimestamp = performance.now();
     engine.rafId = requestAnimationFrame(gameLoop);
   }
@@ -3476,11 +3821,14 @@
   }
 
   /**
-   * Updates time-based environmental animations, particles, and state timers.
+   * Updates ambient atmosphere and active gameplay systems strictly according to game state.
    * @param {number} dt - Delta time in seconds.
    */
   function update(dt) {
-    engine.totalTime += dt;
+    if (engine.state.current === GAME_STATES.BOOT || engine.state.current === GAME_STATES.PAUSED) {
+      return;
+    }
+
     engine.state.elapsed += dt;
 
     for (let i = 0; i < engine.embers.length; i++) {
@@ -3524,6 +3872,14 @@
       engine.glints[i].phase += engine.glints[i].speed * dt;
     }
 
+    // Freeze all gameplay entities and timers behind Menu, Game Over, and Victory screens.
+    if (engine.state.current !== GAME_STATES.PLAYING) {
+      return;
+    }
+
+    engine.totalTime += dt;
+    engine.runElapsed += dt;
+
     updatePantographs(dt);
     updateMovingPlatformsMotion(dt);
     updatePlayer(dt);
@@ -3533,6 +3889,7 @@
     updateBlueprint(dt);
     updateEnvironmentalPuzzles(dt);
     updateHud(dt);
+    evaluateGameOutcome();
   }
 
   /**
@@ -5489,6 +5846,20 @@
         ctx.lineTo(cx + 10, cy + 5);
         ctx.stroke();
       }
+
+      // Glowing molten pit pool rim at the quarry floor hazard zone.
+      const poolGrad = ctx.createLinearGradient(0, PLAYER_PHYSICS.WORLD_GROUND_Y - 12, 0, PLAYER_PHYSICS.WORLD_GROUND_Y);
+      poolGrad.addColorStop(0, "rgba(255, 110, 32, 0)");
+      poolGrad.addColorStop(1, `rgba(255, 88, 22, ${0.72 * shimmer})`);
+      ctx.fillStyle = poolGrad;
+      ctx.fillRect(h.x + 5, PLAYER_PHYSICS.WORLD_GROUND_Y - 12, h.w - 10, 12);
+
+      ctx.strokeStyle = `rgba(255, 178, 86, ${0.8 * shimmer})`;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(h.x + 6, PLAYER_PHYSICS.WORLD_GROUND_Y - 1);
+      ctx.lineTo(h.x + h.w - 6, PLAYER_PHYSICS.WORLD_GROUND_Y - 1);
+      ctx.stroke();
     }
 
     ctx.restore();
@@ -7513,18 +7884,21 @@
 
     renderQuarryEnvironment(ctx, engine.width, engine.height);
 
-    if (engine.state.current === GAME_STATES.TITLE) {
+    const cur = engine.state.current;
+    if (cur === GAME_STATES.MENU && !engine.ui) {
       renderTitleScreen(ctx, engine.width, engine.height);
     }
 
-    renderMiniatureBlueprintUI(ctx, engine.width, engine.height);
-    renderPlayerStatusPanel(ctx, engine.width, engine.height);
-    renderShadowStatusUI(ctx, engine.width, engine.height);
-    renderPuzzleStatusUI(ctx, engine.width, engine.height);
-    renderShadowFeedbackBanner(ctx, engine.width, engine.height);
-    renderPuzzleFeedbackBanner(ctx, engine.width, engine.height);
-    renderBlueprintScalingRays(ctx, engine.width, engine.height);
-    renderControlsHint(ctx, engine.width, engine.height);
+    if (cur !== GAME_STATES.MENU && cur !== GAME_STATES.BOOT) {
+      renderMiniatureBlueprintUI(ctx, engine.width, engine.height);
+      renderPlayerStatusPanel(ctx, engine.width, engine.height);
+      renderShadowStatusUI(ctx, engine.width, engine.height);
+      renderPuzzleStatusUI(ctx, engine.width, engine.height);
+      renderShadowFeedbackBanner(ctx, engine.width, engine.height);
+      renderPuzzleFeedbackBanner(ctx, engine.width, engine.height);
+      renderBlueprintScalingRays(ctx, engine.width, engine.height);
+      renderControlsHint(ctx, engine.width, engine.height);
+    }
   }
 
   // Expose minimal read-only state hook for future phases and debugging.
@@ -7532,6 +7906,15 @@
     GAME_STATES,
     getState: () => engine.state.current,
     setState,
+    startNewGame,
+    pauseGame,
+    resumeGame,
+    restartGame,
+    retryGame,
+    returnToMainMenu,
+    setMenuSubscreen,
+    getMenuSubscreen: () => engine.menuSubscreen,
+    getOutcome: () => ({ ...engine.outcome }),
     getPlayer: () =>
       engine.player
         ? {
