@@ -48,7 +48,15 @@
     mechSteelMid: "#1b202e",
     mechSteelDark: "#0b0d14",
     mechTrimCyan: "#42d8ff",
-    mechCoreWhite: "#d8fbff"
+    mechCoreWhite: "#d8fbff",
+    blueprintBgTop: "#061529",
+    blueprintBgBottom: "#040d1b",
+    blueprintBorder: "rgba(74, 220, 255, 0.7)",
+    blueprintGridMinor: "rgba(64, 206, 255, 0.1)",
+    blueprintGridMajor: "rgba(78, 218, 255, 0.24)",
+    blueprintLineGlow: "rgba(66, 216, 255, 0.35)",
+    blueprintLineCore: "#9cf2ff",
+    blueprintLabel: "#c8f4ff"
   });
 
   const PLAYER_SPAWN = Object.freeze({
@@ -248,6 +256,36 @@
     }
   ]);
 
+  // Miniature blueprint schematic templates (normalized 0..1 coordinates, reusable for Phase 9).
+  const BLUEPRINT_SCHEMATIC = Object.freeze({
+    id: "vitric-vault-01",
+    title: "MINI BLUEPRINT",
+    scaleFactor: 2.5,
+    widthUnits: 120,
+    heightUnits: 80,
+    nodes: [
+      { id: "A", nx: 0.16, ny: 0.8, kind: "anchor" },
+      { id: "B", nx: 0.84, ny: 0.8, kind: "anchor" },
+      { id: "C", nx: 0.28, ny: 0.42, kind: "pivot" },
+      { id: "D", nx: 0.72, ny: 0.42, kind: "pivot" },
+      { id: "E", nx: 0.5, ny: 0.16, kind: "apex" },
+      { id: "O", nx: 0.5, ny: 0.56, kind: "focus" }
+    ],
+    primarySegments: [
+      [0, 2],
+      [2, 4],
+      [4, 3],
+      [3, 1],
+      [2, 3]
+    ],
+    constructionSegments: [
+      [0, 5],
+      [1, 5],
+      [5, 4],
+      [0, 1]
+    ]
+  });
+
   const engine = {
     canvas: null,
     ctx: null,
@@ -262,6 +300,7 @@
     ashMotes: [],
     glints: [],
     pantographs: [],
+    blueprint: null,
     player: null,
     input: {
       left: false,
@@ -1329,6 +1368,27 @@
   }
 
   /**
+   * Initializes the miniature blueprint data model so Phase 9 scaling/tracing can reuse it.
+   */
+  function createBlueprint() {
+    engine.blueprint = {
+      id: BLUEPRINT_SCHEMATIC.id,
+      title: BLUEPRINT_SCHEMATIC.title,
+      scaleFactor: BLUEPRINT_SCHEMATIC.scaleFactor,
+      widthUnits: BLUEPRINT_SCHEMATIC.widthUnits,
+      heightUnits: BLUEPRINT_SCHEMATIC.heightUnits,
+      nodes: BLUEPRINT_SCHEMATIC.nodes.map((node) => ({
+        id: node.id,
+        nx: node.nx,
+        ny: node.ny,
+        kind: node.kind
+      })),
+      primarySegments: BLUEPRINT_SCHEMATIC.primarySegments.map((seg) => [seg[0], seg[1]]),
+      constructionSegments: BLUEPRINT_SCHEMATIC.constructionSegments.map((seg) => [seg[0], seg[1]])
+    };
+  }
+
+  /**
    * Initializes canvas, listeners, initial state, and starts the loop.
    */
   function init() {
@@ -1345,6 +1405,7 @@
     resizeCanvas();
     createAtmosphericParticles();
     createPantographs();
+    createBlueprint();
     createPlayer();
     setupInputListeners();
     window.addEventListener("resize", resizeCanvas);
@@ -3020,6 +3081,376 @@
   }
 
   /**
+   * Computes responsive panel & inner drafting plot bounds for the miniature blueprint UI.
+   * @param {number} width
+   * @param {number} height
+   * @returns {object}
+   */
+  function getBlueprintPanelRect(width, height) {
+    const w = Math.round(Math.max(156, Math.min(width * 0.19, 236)));
+    const h = Math.round(Math.min(Math.max(118, w * 0.74), height * 0.34));
+    const x = 16;
+    const estControlsLeft = (width - Math.min(width - 24, 590)) * 0.5;
+    const y = x + w + 14 < estControlsLeft ? 16 : 52;
+    const headerH = Math.round(Math.max(20, h * 0.15));
+    const footerH = Math.round(Math.max(18, h * 0.13));
+    const padX = Math.round(Math.max(10, w * 0.06));
+    const padY = 6;
+
+    return {
+      x,
+      y,
+      w,
+      h,
+      headerH,
+      footerH,
+      plotX: x + padX,
+      plotY: y + headerH + padY,
+      plotW: Math.max(40, w - padX * 2),
+      plotH: Math.max(40, h - headerH - footerH - padY * 2)
+    };
+  }
+
+  /**
+   * Projects a normalized blueprint node (0..1) into any target rectangle.
+   * Reusable for both the miniature panel and giant wall projection in Phase 9.
+   * @param {{nx: number, ny: number}} node
+   * @param {{x: number, y: number, w: number, h: number}} rect
+   * @returns {{x: number, y: number}}
+   */
+  function projectBlueprintPoint(node, rect) {
+    return {
+      x: rect.x + node.nx * rect.w,
+      y: rect.y + node.ny * rect.h
+    };
+  }
+
+  /**
+   * Draws the technical dark-blue grid, scan sheen, and fine ruler ticks inside a plot rect.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {{x: number, y: number, w: number, h: number}} plotRect
+   */
+  function renderBlueprintGrid(ctx, plotRect) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(plotRect.x, plotRect.y, plotRect.w, plotRect.h);
+    ctx.clip();
+
+    // Subtle minor and major cyanotype drafting grid.
+    const minorStep = Math.max(8, plotRect.w / 16);
+    const majorEvery = 4;
+
+    ctx.lineWidth = 0.75;
+    for (let i = 0, x = plotRect.x; x <= plotRect.x + plotRect.w + 0.5; i++, x += minorStep) {
+      ctx.strokeStyle = i % majorEvery === 0 ? PALETTE.blueprintGridMajor : PALETTE.blueprintGridMinor;
+      ctx.beginPath();
+      ctx.moveTo(x, plotRect.y);
+      ctx.lineTo(x, plotRect.y + plotRect.h);
+      ctx.stroke();
+    }
+
+    for (let j = 0, y = plotRect.y; y <= plotRect.y + plotRect.h + 0.5; j++, y += minorStep) {
+      ctx.strokeStyle = j % majorEvery === 0 ? PALETTE.blueprintGridMajor : PALETTE.blueprintGridMinor;
+      ctx.beginPath();
+      ctx.moveTo(plotRect.x, y);
+      ctx.lineTo(plotRect.x + plotRect.w, y);
+      ctx.stroke();
+    }
+
+    // Fine engineering ruler ticks along top and left plot margins.
+    const tickStep = minorStep * 0.5;
+    ctx.strokeStyle = "rgba(116, 232, 255, 0.42)";
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    for (let i = 0, x = plotRect.x; x <= plotRect.x + plotRect.w; i++, x += tickStep) {
+      const tickLen = i % 4 === 0 ? 5 : 2.5;
+      ctx.moveTo(x, plotRect.y);
+      ctx.lineTo(x, plotRect.y + tickLen);
+    }
+    for (let j = 0, y = plotRect.y; y <= plotRect.y + plotRect.h; j++, y += tickStep) {
+      const tickLen = j % 4 === 0 ? 5 : 2.5;
+      ctx.moveTo(plotRect.x, y);
+      ctx.lineTo(plotRect.x + tickLen, y);
+    }
+    ctx.stroke();
+
+    // Subtle animated drafting scan beam across the schematic.
+    const scanProgress = (engine.totalTime * 0.22) % 1.3;
+    const scanX = plotRect.x + (scanProgress - 0.15) * plotRect.w;
+    const scanGrad = ctx.createLinearGradient(scanX - 18, 0, scanX + 18, 0);
+    scanGrad.addColorStop(0, "rgba(82, 226, 255, 0)");
+    scanGrad.addColorStop(0.5, "rgba(82, 226, 255, 0.08)");
+    scanGrad.addColorStop(1, "rgba(82, 226, 255, 0)");
+    ctx.fillStyle = scanGrad;
+    ctx.fillRect(plotRect.x, plotRect.y, plotRect.w, plotRect.h);
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws a blueprint geometric schematic, reference points, and dimension indicators
+   * inside any target rectangle (reusable for Phase 9 wall projection).
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {object} blueprint
+   * @param {{x: number, y: number, w: number, h: number}} plotRect
+   * @param {object} [options]
+   */
+  function renderBlueprintGeometry(ctx, blueprint, plotRect, options) {
+    if (!blueprint) {
+      return;
+    }
+
+    const opts = options || {};
+    const showDimensions = opts.showDimensions !== false;
+    const showLabels = opts.showLabels !== false;
+    const pulse = 0.8 + 0.2 * Math.sin(engine.totalTime * 2.4);
+    const points = blueprint.nodes.map((node) => ({
+      ...node,
+      ...projectBlueprintPoint(node, plotRect)
+    }));
+
+    ctx.save();
+
+    // 1. Dashed construction & alignment reference lines.
+    ctx.strokeStyle = `rgba(92, 214, 255, ${0.38 * pulse})`;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    for (let i = 0; i < blueprint.constructionSegments.length; i++) {
+      const [ia, ib] = blueprint.constructionSegments[i];
+      const a = points[ia];
+      const b = points[ib];
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 2. Primary glowing structural blueprint lines.
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = PALETTE.blueprintLineGlow;
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    for (let i = 0; i < blueprint.primarySegments.length; i++) {
+      const [ia, ib] = blueprint.primarySegments[i];
+      const a = points[ia];
+      const b = points[ib];
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+    }
+    ctx.stroke();
+
+    ctx.strokeStyle = PALETTE.blueprintLineCore;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // 3. Dimension callouts along baseline and vertical axis.
+    if (showDimensions && points.length >= 5) {
+      const baseL = points[0];
+      const baseR = points[1];
+      const apex = points[4];
+      const dimY = Math.min(plotRect.y + plotRect.h - 4, baseL.y + 10);
+      const dimX = Math.min(plotRect.x + plotRect.w - 4, baseR.x + 11);
+
+      ctx.strokeStyle = "rgba(116, 228, 255, 0.55)";
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      // Horizontal width indicator.
+      ctx.moveTo(baseL.x, dimY - 3);
+      ctx.lineTo(baseL.x, dimY + 3);
+      ctx.moveTo(baseR.x, dimY - 3);
+      ctx.lineTo(baseR.x, dimY + 3);
+      ctx.moveTo(baseL.x, dimY);
+      ctx.lineTo(baseR.x, dimY);
+      // Vertical height indicator.
+      ctx.moveTo(dimX - 3, apex.y);
+      ctx.lineTo(dimX + 3, apex.y);
+      ctx.moveTo(dimX - 3, baseR.y);
+      ctx.lineTo(dimX + 3, baseR.y);
+      ctx.moveTo(dimX, apex.y);
+      ctx.lineTo(dimX, baseR.y);
+      ctx.stroke();
+
+      ctx.fillStyle = "rgba(176, 240, 255, 0.85)";
+      ctx.font = '600 8.5px "Consolas", "Courier New", monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(`${blueprint.widthUnits}u`, (baseL.x + baseR.x) * 0.5, dimY - 1);
+
+      ctx.save();
+      ctx.translate(dimX - 2, (apex.y + baseR.y) * 0.5);
+      ctx.rotate(-Math.PI * 0.5);
+      ctx.textBaseline = "bottom";
+      ctx.fillText(`${blueprint.heightUnits}u`, 0, 0);
+      ctx.restore();
+    }
+
+    // 4. Labeled circular/anchor reference nodes with crosshairs.
+    for (let i = 0; i < points.length; i++) {
+      const pt = points[i];
+      const isAnchor = pt.kind === "anchor";
+      const isApex = pt.kind === "apex";
+
+      ctx.fillStyle = `rgba(66, 216, 255, ${0.32 * pulse})`;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, isApex ? 6.5 : 5, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (isAnchor) {
+        ctx.fillStyle = "#081c36";
+        ctx.strokeStyle = PALETTE.blueprintLineCore;
+        ctx.lineWidth = 1.2;
+        ctx.fillRect(pt.x - 3, pt.y - 3, 6, 6);
+        ctx.strokeRect(pt.x - 3, pt.y - 3, 6, 6);
+      } else {
+        ctx.fillStyle = isApex ? "#d8fbff" : "#0b2444";
+        ctx.strokeStyle = PALETTE.blueprintLineCore;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, isApex ? 3.2 : 2.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      if (showLabels) {
+        ctx.fillStyle = PALETTE.blueprintLabel;
+        ctx.font = '700 8.5px "Consolas", "Courier New", monospace';
+        ctx.textAlign = "left";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(pt.id, pt.x + 5, pt.y - 3);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws the technical miniature blueprint UI panel neatly on screen.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} width
+   * @param {number} height
+   */
+  function renderMiniatureBlueprintUI(ctx, width, height) {
+    const bp = engine.blueprint;
+    if (!bp) {
+      return;
+    }
+
+    const rect = getBlueprintPanelRect(width, height);
+    const plotRect = {
+      x: rect.plotX,
+      y: rect.plotY,
+      w: rect.plotW,
+      h: rect.plotH
+    };
+
+    ctx.save();
+
+    // Soft outer backdrop shadow so the dark-blue blueprint pops cleanly.
+    ctx.shadowColor = "rgba(2, 6, 14, 0.78)";
+    ctx.shadowBlur = 16;
+    ctx.shadowOffsetY = 4;
+
+    const panelGrad = ctx.createLinearGradient(rect.x, rect.y, rect.x, rect.y + rect.h);
+    panelGrad.addColorStop(0, PALETTE.blueprintBgTop);
+    panelGrad.addColorStop(1, PALETTE.blueprintBgBottom);
+    ctx.fillStyle = panelGrad;
+    ctx.beginPath();
+    ctx.roundRect(rect.x, rect.y, rect.w, rect.h, 8);
+    ctx.fill();
+
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+
+    // Outer technical cyan border.
+    ctx.strokeStyle = PALETTE.blueprintBorder;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Corner registration bracket accents.
+    const cLen = 7;
+    ctx.strokeStyle = "#b4f5ff";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(rect.x + 2, rect.y + cLen + 2);
+    ctx.lineTo(rect.x + 2, rect.y + 2);
+    ctx.lineTo(rect.x + cLen + 2, rect.y + 2);
+
+    ctx.moveTo(rect.x + rect.w - cLen - 2, rect.y + 2);
+    ctx.lineTo(rect.x + rect.w - 2, rect.y + 2);
+    ctx.lineTo(rect.x + rect.w - 2, rect.y + cLen + 2);
+
+    ctx.moveTo(rect.x + 2, rect.y + rect.h - cLen - 2);
+    ctx.lineTo(rect.x + 2, rect.y + rect.h - 2);
+    ctx.lineTo(rect.x + cLen + 2, rect.y + rect.h - 2);
+
+    ctx.moveTo(rect.x + rect.w - cLen - 2, rect.y + rect.h - 2);
+    ctx.lineTo(rect.x + rect.w - 2, rect.y + rect.h - 2);
+    ctx.lineTo(rect.x + rect.w - 2, rect.y + rect.h - cLen - 2);
+    ctx.stroke();
+
+    // Header divider & labels ("MINI BLUEPRINT" + scale indicator).
+    const headerBottom = rect.y + rect.headerH;
+    ctx.strokeStyle = "rgba(74, 218, 255, 0.3)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(rect.x + 6, headerBottom);
+    ctx.lineTo(rect.x + rect.w - 6, headerBottom);
+    ctx.stroke();
+
+    const titleFont = Math.max(9, Math.min(11, rect.w * 0.048));
+    ctx.fillStyle = "#dcf8ff";
+    ctx.font = `700 ${titleFont}px "Segoe UI", "Trebuchet MS", sans-serif`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(bp.title, rect.x + 10, rect.y + rect.headerH * 0.5 + 0.5);
+
+    ctx.fillStyle = "rgba(122, 232, 255, 0.9)";
+    ctx.font = `600 ${Math.max(8.5, titleFont - 1)}px "Consolas", "Courier New", monospace`;
+    ctx.textAlign = "right";
+    ctx.fillText(`1:${bp.scaleFactor}`, rect.x + rect.w - 10, rect.y + rect.headerH * 0.5 + 0.5);
+
+    // Inner drafting grid frame.
+    ctx.strokeStyle = "rgba(74, 218, 255, 0.35)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(plotRect.x, plotRect.y, plotRect.w, plotRect.h);
+
+    renderBlueprintGrid(ctx, plotRect);
+    renderBlueprintGeometry(ctx, bp, plotRect, { showDimensions: true, showLabels: true });
+
+    // Footer divider & dimension/scale indicator bar.
+    const footerTop = rect.y + rect.h - rect.footerH;
+    ctx.strokeStyle = "rgba(74, 218, 255, 0.25)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(rect.x + 6, footerTop);
+    ctx.lineTo(rect.x + rect.w - 6, footerTop);
+    ctx.stroke();
+
+    const footerFont = Math.max(8, Math.min(10, rect.w * 0.043));
+    ctx.font = `600 ${footerFont}px "Consolas", "Courier New", monospace`;
+    ctx.fillStyle = "rgba(166, 232, 255, 0.84)";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(
+      `DIM ${bp.widthUnits}x${bp.heightUnits}`,
+      rect.x + 10,
+      footerTop + rect.footerH * 0.5
+    );
+
+    ctx.textAlign = "right";
+    ctx.fillStyle = "rgba(116, 228, 255, 0.9)";
+    ctx.fillText(
+      `SCALE x${bp.scaleFactor}`,
+      rect.x + rect.w - 10,
+      footerTop + rect.footerH * 0.5
+    );
+
+    ctx.restore();
+  }
+
+  /**
    * Main render pass dispatched by current game state.
    */
   function render() {
@@ -3034,6 +3465,7 @@
       renderTitleScreen(ctx, engine.width, engine.height);
     }
 
+    renderMiniatureBlueprintUI(ctx, engine.width, engine.height);
     renderControlsHint(ctx, engine.width);
   }
 
@@ -3071,7 +3503,9 @@
           }
         : null,
     getColliders: getEnvironmentColliders,
-    getPantographs: getPantographInteractiveNodes
+    getPantographs: getPantographInteractiveNodes,
+    getBlueprint: () => engine.blueprint,
+    getBlueprintPanelRect: () => getBlueprintPanelRect(engine.width, engine.height)
   });
 
   if (document.readyState === "loading") {
