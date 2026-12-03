@@ -43,7 +43,12 @@
     playerSuit: "#171a26",
     playerTrim: "#4ee0ff",
     playerTrimBright: "#c8f8ff",
-    playerBrass: "#c88a4b"
+    playerBrass: "#c88a4b",
+    mechSteelLight: "#30384e",
+    mechSteelMid: "#1b202e",
+    mechSteelDark: "#0b0d14",
+    mechTrimCyan: "#42d8ff",
+    mechCoreWhite: "#d8fbff"
   });
 
   const PLAYER_SPAWN = Object.freeze({
@@ -194,6 +199,52 @@
     { points: [[1094, 320], [1110, 404], [1092, 476], [1106, 558], [1090, 648]], phase: 4.1 }
   ]);
 
+  // Mechanical pantograph linkage assemblies anchored onto quarry obsidian platforms.
+  const PANTOGRAPH_SPECS = Object.freeze([
+    {
+      id: "west-pantograph",
+      anchorA: { x: 266, y: 500 },
+      anchorB: { x: 214, y: 500 },
+      length1: 124,
+      length2: 120,
+      bendSign: -1,
+      restOffset: { x: -16, y: -158 },
+      activeOffset: { x: 10, y: -182 },
+      sweepAmp: { x: 14, y: 12 },
+      sweepSpeed: 1.15,
+      proximityRadius: 210,
+      phase: 0.3
+    },
+    {
+      id: "bridge-pantograph",
+      anchorA: { x: 766, y: 554 },
+      anchorB: { x: 816, y: 554 },
+      length1: 108,
+      length2: 104,
+      bendSign: 1,
+      restOffset: { x: -24, y: -112 },
+      activeOffset: { x: -34, y: -126 },
+      sweepAmp: { x: 11, y: 9 },
+      sweepSpeed: 1.32,
+      proximityRadius: 190,
+      phase: 2.1
+    },
+    {
+      id: "east-pantograph",
+      anchorA: { x: 1014, y: 500 },
+      anchorB: { x: 1066, y: 500 },
+      length1: 124,
+      length2: 120,
+      bendSign: 1,
+      restOffset: { x: 16, y: -158 },
+      activeOffset: { x: -10, y: -182 },
+      sweepAmp: { x: 14, y: 12 },
+      sweepSpeed: 1.15,
+      proximityRadius: 210,
+      phase: 3.7
+    }
+  ]);
+
   const engine = {
     canvas: null,
     ctx: null,
@@ -207,6 +258,7 @@
     sparks: [],
     ashMotes: [],
     glints: [],
+    pantographs: [],
     player: null,
     input: {
       left: false,
@@ -772,6 +824,186 @@
   }
 
   /**
+   * Solves exact 2-link planar inverse kinematics between origin and target.
+   * @param {{x: number, y: number}} origin
+   * @param {{x: number, y: number}} target
+   * @param {number} len1
+   * @param {number} len2
+   * @param {number} bendSign - +1 or -1 for elbow bend orientation.
+   * @returns {{elbow: {x: number, y: number}, head: {x: number, y: number}}}
+   */
+  function solveTwoLinkIK(origin, target, len1, len2, bendSign) {
+    const dx = target.x - origin.x;
+    const dy = target.y - origin.y;
+    const rawDist = Math.hypot(dx, dy) || 1;
+    const minReach = Math.abs(len1 - len2) + 6;
+    const maxReach = len1 + len2 - 6;
+    const dist = Math.min(Math.max(rawDist, minReach), maxReach);
+
+    const ux = dx / rawDist;
+    const uy = dy / rawDist;
+    const head = {
+      x: origin.x + ux * dist,
+      y: origin.y + uy * dist
+    };
+
+    const a = (len1 * len1 - len2 * len2 + dist * dist) / (2 * dist);
+    const h = Math.sqrt(Math.max(0, len1 * len1 - a * a));
+    const midX = origin.x + ux * a;
+    const midY = origin.y + uy * a;
+
+    return {
+      elbow: {
+        x: midX - uy * bendSign * h,
+        y: midY + ux * bendSign * h
+      },
+      head
+    };
+  }
+
+  /**
+   * Recomputes all connected rods, parallelogram joints, and climbable segments
+   * for a single pantograph assembly.
+   * @param {object} p
+   */
+  function updatePantographKinematics(p) {
+    const sweep = p.pulsePhase;
+    const oscX = Math.sin(sweep * p.sweepSpeed + p.phase) * p.sweepAmp.x;
+    const oscY = Math.cos(sweep * p.sweepSpeed * 0.85 + p.phase) * p.sweepAmp.y;
+
+    const blend = p.proximity;
+    const targetX =
+      p.anchorA.x +
+      p.restOffset.x * (1 - blend) +
+      p.activeOffset.x * blend +
+      oscX * (1 + blend * 0.25);
+    const targetY =
+      p.anchorA.y +
+      p.restOffset.y * (1 - blend) +
+      p.activeOffset.y * blend +
+      oscY * (1 + blend * 0.25);
+
+    const solved = solveTwoLinkIK(
+      p.anchorA,
+      { x: targetX, y: targetY },
+      p.length1,
+      p.length2,
+      p.bendSign
+    );
+
+    p.elbow = solved.elbow;
+    p.head = solved.head;
+
+    p.midA = {
+      x: p.anchorA.x + (p.elbow.x - p.anchorA.x) * 0.52,
+      y: p.anchorA.y + (p.elbow.y - p.anchorA.y) * 0.52
+    };
+    p.midB = {
+      x: p.elbow.x + (p.head.x - p.elbow.x) * 0.48,
+      y: p.elbow.y + (p.head.y - p.elbow.y) * 0.48
+    };
+    p.paraJoint = {
+      x: p.midA.x + (p.midB.x - p.elbow.x),
+      y: p.midA.y + (p.midB.y - p.elbow.y)
+    };
+
+    const tipDx = p.head.x - p.elbow.x;
+    const tipDy = p.head.y - p.elbow.y;
+    const tipLen = Math.hypot(tipDx, tipDy) || 1;
+    p.stylusTip = {
+      x: p.head.x + (tipDx / tipLen) * 20,
+      y: p.head.y + (tipDy / tipLen) * 20
+    };
+
+    // Standardized segment descriptors for Phase 7 climbing interactions.
+    p.climbSegments = [
+      { a: p.anchorA, b: p.elbow },
+      { a: p.elbow, b: p.head }
+    ];
+  }
+
+  /**
+   * Initializes all mechanical pantograph assemblies from PANTOGRAPH_SPECS.
+   */
+  function createPantographs() {
+    engine.pantographs = PANTOGRAPH_SPECS.map((spec) => {
+      const assembly = {
+        id: spec.id,
+        anchorA: { x: spec.anchorA.x, y: spec.anchorA.y },
+        anchorB: { x: spec.anchorB.x, y: spec.anchorB.y },
+        length1: spec.length1,
+        length2: spec.length2,
+        bendSign: spec.bendSign,
+        restOffset: { x: spec.restOffset.x, y: spec.restOffset.y },
+        activeOffset: { x: spec.activeOffset.x, y: spec.activeOffset.y },
+        sweepAmp: { x: spec.sweepAmp.x, y: spec.sweepAmp.y },
+        sweepSpeed: spec.sweepSpeed,
+        proximityRadius: spec.proximityRadius,
+        phase: spec.phase,
+        pulsePhase: 0,
+        proximity: 0,
+        energyGlow: 0.45,
+        elbow: { x: spec.anchorA.x, y: spec.anchorA.y - spec.length1 },
+        head: { x: spec.anchorA.x + spec.restOffset.x, y: spec.anchorA.y + spec.restOffset.y },
+        midA: { x: 0, y: 0 },
+        midB: { x: 0, y: 0 },
+        paraJoint: { x: 0, y: 0 },
+        stylusTip: { x: 0, y: 0 },
+        climbSegments: []
+      };
+      updatePantographKinematics(assembly);
+      return assembly;
+    });
+  }
+
+  /**
+   * Updates mechanical linkage oscillation, player proximity response, and joint positions.
+   * @param {number} dt
+   */
+  function updatePantographs(dt) {
+    const player = engine.player;
+    const playerCenterY = player ? player.y - player.colliderHeight * 0.5 : 0;
+
+    for (let i = 0; i < engine.pantographs.length; i++) {
+      const p = engine.pantographs[i];
+      let targetProximity = 0;
+
+      if (player) {
+        const sensorX = (p.anchorA.x + p.head.x) * 0.5;
+        const sensorY = (p.anchorA.y + p.head.y) * 0.5;
+        const dist = Math.hypot(player.x - sensorX, playerCenterY - sensorY);
+        if (dist < p.proximityRadius) {
+          targetProximity = 1 - dist / p.proximityRadius;
+        }
+      }
+
+      p.proximity = moveToward(p.proximity, targetProximity, dt * 2.6);
+      p.pulsePhase += dt * (1 + p.proximity * 0.85);
+      p.energyGlow =
+        0.48 +
+        0.18 * Math.sin(engine.totalTime * 2.8 + p.phase) +
+        p.proximity * 0.42;
+
+      updatePantographKinematics(p);
+    }
+  }
+
+  /**
+   * Returns interactive pantograph segments and head pivots for Phase 7 climbing hooks.
+   * @returns {Array<object>}
+   */
+  function getPantographInteractiveNodes() {
+    return engine.pantographs.map((p) => ({
+      id: p.id,
+      anchorA: p.anchorA,
+      elbow: p.elbow,
+      head: p.head,
+      proximity: p.proximity,
+      climbSegments: p.climbSegments
+    }));
+  }
+
+  /**
    * Initializes canvas, listeners, initial state, and starts the loop.
    */
   function init() {
@@ -787,6 +1019,7 @@
 
     resizeCanvas();
     createAtmosphericParticles();
+    createPantographs();
     createPlayer();
     setupInputListeners();
     window.addEventListener("resize", resizeCanvas);
@@ -861,6 +1094,7 @@
     }
 
     updatePlayer(dt);
+    updatePantographs(dt);
   }
 
   /**
@@ -1855,6 +2089,324 @@
   }
 
   /**
+   * Draws a bolted dark gunmetal anchor pedestal for a fixed pantograph pivot.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {{x: number, y: number}} anchor
+   * @param {number} energyGlow
+   */
+  function renderPantographAnchorBase(ctx, anchor, energyGlow) {
+    ctx.save();
+    ctx.translate(anchor.x, anchor.y);
+
+    // Pedestal gusset housing bolted into the obsidian platform.
+    const baseGrad = ctx.createLinearGradient(0, -14, 0, 5);
+    baseGrad.addColorStop(0, PALETTE.mechSteelLight);
+    baseGrad.addColorStop(1, PALETTE.mechSteelDark);
+    ctx.fillStyle = baseGrad;
+    ctx.strokeStyle = "rgba(110, 215, 255, 0.28)";
+    ctx.lineWidth = 1;
+
+    ctx.beginPath();
+    ctx.moveTo(-16, 4);
+    ctx.lineTo(-10, -10);
+    ctx.lineTo(10, -10);
+    ctx.lineTo(16, 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Base bolt rivets.
+    ctx.fillStyle = `rgba(82, 224, 255, ${0.55 * energyGlow})`;
+    ctx.beginPath();
+    ctx.arc(-10.5, 0, 1.5, 0, Math.PI * 2);
+    ctx.arc(10.5, 0, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws a telescoping hydraulic stabilizer strut from fixed anchor B to parallelogram joint Q.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {{x: number, y: number}} start
+   * @param {{x: number, y: number}} end
+   * @param {number} energyGlow
+   */
+  function renderPantographStrut(ctx, start, end, energyGlow) {
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const angle = Math.atan2(dy, dx);
+    const sleeveLen = Math.min(len * 0.62, 58);
+
+    ctx.save();
+    ctx.translate(start.x, start.y);
+    ctx.rotate(angle);
+
+    // Inner sliding cyan-lit piston rod.
+    ctx.fillStyle = "#181d2b";
+    ctx.fillRect(0, -2.5, len, 5);
+    ctx.fillStyle = `rgba(66, 216, 255, ${0.42 * energyGlow})`;
+    ctx.fillRect(sleeveLen - 4, -1, Math.max(0, len - sleeveLen + 4), 2);
+
+    // Outer dark gunmetal cylinder sleeve.
+    ctx.fillStyle = PALETTE.mechSteelMid;
+    ctx.strokeStyle = "rgba(120, 210, 245, 0.35)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(0, -4.2, sleeveLen, 8.4, 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws an articulated dark metallic linkage arm with bevel highlights and cyan energy conduit.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {{x: number, y: number}} start
+   * @param {{x: number, y: number}} end
+   * @param {number} thickness
+   * @param {number} energyGlow
+   * @param {number} phase
+   */
+  function renderMechanicalRod(ctx, start, end, thickness, energyGlow, phase) {
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const angle = Math.atan2(dy, dx);
+    const halfT = thickness * 0.5;
+
+    ctx.save();
+    ctx.translate(start.x, start.y);
+    ctx.rotate(angle);
+
+    // Outer dark metallic beam body.
+    const beamGrad = ctx.createLinearGradient(0, -halfT, 0, halfT);
+    beamGrad.addColorStop(0, PALETTE.mechSteelLight);
+    beamGrad.addColorStop(0.45, PALETTE.mechSteelMid);
+    beamGrad.addColorStop(1, PALETTE.mechSteelDark);
+
+    ctx.fillStyle = beamGrad;
+    ctx.strokeStyle = "rgba(96, 214, 255, 0.36)";
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.roundRect(0, -halfT, len, thickness, halfT * 0.75);
+    ctx.fill();
+    ctx.stroke();
+
+    // Recessed inner channel.
+    const channelH = Math.max(2.6, thickness * 0.36);
+    ctx.fillStyle = "#06080e";
+    ctx.beginPath();
+    ctx.roundRect(8, -channelH * 0.5, Math.max(4, len - 16), channelH, channelH * 0.5);
+    ctx.fill();
+
+    // Glowing cyan-blue energy conduit inside channel.
+    const conduitGrad = ctx.createLinearGradient(8, 0, Math.max(12, len - 8), 0);
+    const pulsePos = 0.5 + 0.35 * Math.sin(phase * 2.4);
+    conduitGrad.addColorStop(0, `rgba(48, 198, 244, ${0.35 * energyGlow})`);
+    conduitGrad.addColorStop(pulsePos, `rgba(176, 248, 255, ${0.9 * energyGlow})`);
+    conduitGrad.addColorStop(1, `rgba(48, 198, 244, ${0.35 * energyGlow})`);
+
+    ctx.strokeStyle = conduitGrad;
+    ctx.lineWidth = Math.max(1.4, thickness * 0.18);
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(10, 0);
+    ctx.lineTo(Math.max(10, len - 10), 0);
+    ctx.stroke();
+
+    // Subtle machined notch ticks along the beam flank.
+    if (thickness >= 10 && len > 46) {
+      ctx.strokeStyle = "rgba(150, 224, 255, 0.22)";
+      ctx.lineWidth = 1;
+      for (let t = 24; t < len - 22; t += 22) {
+        ctx.beginPath();
+        ctx.moveTo(t, -halfT + 1.5);
+        ctx.lineTo(t, -halfT + 3.6);
+        ctx.moveTo(t, halfT - 1.5);
+        ctx.lineTo(t, halfT - 3.6);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws a circular mechanical pivot joint with rotating gear notches and cyan energy core.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {{x: number, y: number}} pos
+   * @param {number} radius
+   * @param {object} options
+   */
+  function renderPivotJoint(ctx, pos, radius, options) {
+    const { energyGlow, rotation, isHead, isFixed, proximity } = options;
+
+    ctx.save();
+    ctx.translate(pos.x, pos.y);
+
+    // Ambient radial energy halo around active/head joints.
+    const haloRadius = radius * (isHead ? 2.6 : 1.9);
+    const halo = ctx.createRadialGradient(0, 0, 1, 0, 0, haloRadius);
+    halo.addColorStop(
+      0,
+      `rgba(66, 216, 255, ${(isHead ? 0.45 : 0.28) * energyGlow + proximity * 0.22})`
+    );
+    halo.addColorStop(1, "rgba(66, 216, 255, 0)");
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(0, 0, haloRadius, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Outer dark metallic collar ring.
+    const ringGrad = ctx.createRadialGradient(-radius * 0.25, -radius * 0.25, 1, 0, 0, radius);
+    ringGrad.addColorStop(0, "#37425d");
+    ringGrad.addColorStop(0.65, PALETTE.mechSteelMid);
+    ringGrad.addColorStop(1, PALETTE.mechSteelDark);
+
+    ctx.fillStyle = ringGrad;
+    ctx.strokeStyle = isHead
+      ? `rgba(110, 236, 255, ${0.7 + proximity * 0.3})`
+      : "rgba(96, 210, 248, 0.5)";
+    ctx.lineWidth = isHead ? 1.8 : 1.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Rotating internal gear teeth/spokes to show mechanical articulation.
+    ctx.save();
+    ctx.rotate(rotation);
+    ctx.strokeStyle = isFixed
+      ? "rgba(180, 226, 245, 0.35)"
+      : `rgba(110, 230, 255, ${0.45 * energyGlow})`;
+    ctx.lineWidth = 1.2;
+    const spokes = isHead ? 4 : 3;
+    for (let i = 0; i < spokes; i++) {
+      const a = (i * Math.PI * 2) / spokes;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * (radius * 0.34), Math.sin(a) * (radius * 0.34));
+      ctx.lineTo(Math.cos(a) * (radius * 0.78), Math.sin(a) * (radius * 0.78));
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Glowing cyan energy core hub.
+    ctx.fillStyle = `rgba(66, 216, 255, ${0.85 * energyGlow})`;
+    ctx.beginPath();
+    ctx.arc(0, 0, radius * 0.38, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = PALETTE.mechCoreWhite;
+    ctx.beginPath();
+    ctx.arc(0, 0, radius * 0.18, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Outer proximity telemetry ring around the climbable head pivot.
+    if (isHead && proximity > 0.04) {
+      ctx.strokeStyle = `rgba(128, 242, 255, ${0.65 * proximity})`;
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(0, 0, radius + 5 + Math.sin(engine.totalTime * 4) * 1.4, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Renders a single articulated pantograph linkage assembly.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {object} p
+   */
+  function renderSinglePantograph(ctx, p) {
+    // 1. Fixed anchor pedestals bolted to the obsidian platform.
+    renderPantographAnchorBase(ctx, p.anchorB, p.energyGlow);
+    renderPantographAnchorBase(ctx, p.anchorA, p.energyGlow);
+
+    // 2. Telescoping stabilizer piston strut + secondary parallelogram rods.
+    renderPantographStrut(ctx, p.anchorB, p.paraJoint, p.energyGlow);
+    renderMechanicalRod(ctx, p.midA, p.paraJoint, 7, p.energyGlow * 0.85, p.pulsePhase + 0.8);
+    renderMechanicalRod(ctx, p.paraJoint, p.midB, 7, p.energyGlow * 0.85, p.pulsePhase + 1.4);
+
+    // 3. Stylus pointer extension beyond the movable head pivot.
+    renderMechanicalRod(ctx, p.head, p.stylusTip, 6.5, p.energyGlow, p.pulsePhase + 2.0);
+    ctx.fillStyle = `rgba(176, 248, 255, ${0.82 * p.energyGlow})`;
+    ctx.beginPath();
+    ctx.arc(p.stylusTip.x, p.stylusTip.y, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 4. Primary articulated linkage arms.
+    renderMechanicalRod(ctx, p.anchorA, p.elbow, 12, p.energyGlow, p.pulsePhase);
+    renderMechanicalRod(ctx, p.elbow, p.head, 10.5, p.energyGlow, p.pulsePhase + 0.5);
+
+    // 5. Circular pivot joints at every connection point.
+    renderPivotJoint(ctx, p.anchorB, 6.8, {
+      energyGlow: p.energyGlow,
+      rotation: p.phase,
+      isHead: false,
+      isFixed: true,
+      proximity: p.proximity
+    });
+    renderPivotJoint(ctx, p.anchorA, 8.6, {
+      energyGlow: p.energyGlow,
+      rotation: p.pulsePhase * 0.5,
+      isHead: false,
+      isFixed: true,
+      proximity: p.proximity
+    });
+    renderPivotJoint(ctx, p.paraJoint, 5.8, {
+      energyGlow: p.energyGlow,
+      rotation: -p.pulsePhase * 0.8,
+      isHead: false,
+      isFixed: false,
+      proximity: p.proximity
+    });
+    renderPivotJoint(ctx, p.midA, 5.4, {
+      energyGlow: p.energyGlow,
+      rotation: p.pulsePhase * 0.65,
+      isHead: false,
+      isFixed: false,
+      proximity: p.proximity
+    });
+    renderPivotJoint(ctx, p.midB, 5.4, {
+      energyGlow: p.energyGlow,
+      rotation: -p.pulsePhase * 0.65,
+      isHead: false,
+      isFixed: false,
+      proximity: p.proximity
+    });
+    renderPivotJoint(ctx, p.elbow, 8.2, {
+      energyGlow: p.energyGlow,
+      rotation: p.pulsePhase * 1.1,
+      isHead: false,
+      isFixed: false,
+      proximity: p.proximity
+    });
+    renderPivotJoint(ctx, p.head, 9.6, {
+      energyGlow: p.energyGlow,
+      rotation: -p.pulsePhase * 1.25,
+      isHead: true,
+      isFixed: false,
+      proximity: p.proximity
+    });
+  }
+
+  /**
+   * Renders all quarry mechanical pantograph assemblies.
+   * @param {CanvasRenderingContext2D} ctx
+   */
+  function renderPantographs(ctx) {
+    for (let i = 0; i < engine.pantographs.length; i++) {
+      renderSinglePantograph(ctx, engine.pantographs[i]);
+    }
+  }
+
+  /**
    * Draws an atmospheric vignette around the viewport perimeter.
    * @param {CanvasRenderingContext2D} ctx
    * @param {number} width
@@ -1898,6 +2450,7 @@
     renderQuarryBackdropWalls(ctx);
     renderLavaFissures(ctx);
     renderObsidianPlatforms(ctx);
+    renderPantographs(ctx);
     renderPlayer(ctx, engine.player);
     renderLavaBasin(ctx, visibleLeft, visibleRight, visibleBottom);
     renderWorldParticles(ctx);
@@ -2047,7 +2600,8 @@
             animState: engine.player.anim.state
           }
         : null,
-    getColliders: getEnvironmentColliders
+    getColliders: getEnvironmentColliders,
+    getPantographs: getPantographInteractiveNodes
   });
 
   if (document.readyState === "loading") {
