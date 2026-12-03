@@ -205,7 +205,7 @@
         buildPlatformSpec({ id: "l1-start", fragile: false, x: 80, y: 520, w: 220, h: 46 }),
         buildPlatformSpec({ id: "l1-mid-low", fragile: false, x: 376, y: 480, w: 200, h: 42 }),
         buildPlatformSpec({ id: "l1-panto-base", fragile: false, x: 640, y: 440, w: 220, h: 42 }),
-        buildPlatformSpec({ id: "l1-high-east", fragile: false, x: 710, y: 290, w: 186, h: 36 }),
+        buildPlatformSpec({ id: "l1-high-east", fragile: false, x: 632, y: 290, w: 168, h: 36 }),
         buildPlatformSpec({ id: "l1-exit-ledge", fragile: false, x: 970, y: 380, w: 220, h: 46 })
       ],
       lavaFissures: [
@@ -3287,6 +3287,19 @@
           nearby: false
         }
       : null;
+
+    engine.glints = [];
+    for (let i = 0; i < CONFIG.GLINT_COUNT && specs.length > 0; i++) {
+      const platform = specs[i % specs.length];
+      engine.glints.push({
+        platformId: platform.id,
+        x: platform.x + 14 + Math.random() * Math.max(10, platform.w - 28),
+        y: platform.y + 1,
+        phase: Math.random() * Math.PI * 2,
+        speed: 1.2 + Math.random() * 1.8,
+        size: 4 + Math.random() * 5
+      });
+    }
   }
 
   /**
@@ -4263,6 +4276,49 @@
   }
 
   /**
+   * Loads saved level unlock progress from localStorage safely.
+   */
+  function loadProgress() {
+    let unlocked = 1;
+    let completed = [];
+    try {
+      if (typeof localStorage !== "undefined" && localStorage) {
+        const raw = localStorage.getItem(PROGRESS_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && Number.isInteger(parsed.unlockedLevel)) {
+            unlocked = Math.max(1, Math.min(LEVELS.length, parsed.unlockedLevel));
+          }
+          if (parsed && Array.isArray(parsed.completedLevels)) {
+            completed = parsed.completedLevels.filter(
+              (n) => Number.isInteger(n) && n >= 1 && n <= LEVELS.length
+            );
+          }
+        }
+      }
+    } catch (_) {
+      // Safe fallback when storage is unavailable.
+    }
+    engine.progress = {
+      unlockedLevel: unlocked,
+      completedLevels: completed
+    };
+  }
+
+  /**
+   * Persists unlocked and completed levels to localStorage safely.
+   */
+  function saveProgress() {
+    try {
+      if (typeof localStorage !== "undefined" && localStorage) {
+        localStorage.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(engine.progress));
+      }
+    } catch (_) {
+      // Ignore storage quota/sandbox restrictions cleanly.
+    }
+  }
+
+  /**
    * Caches optional HTML overlay elements safely (no-op in headless canvas-only tests).
    */
   function cacheOverlayDom() {
@@ -4275,30 +4331,104 @@
     }
     engine.ui = {
       screenMenu,
+      screenLevels: document.getElementById("screen-levels"),
+      screenLevelComplete: document.getElementById("screen-level-complete"),
       screenPause: document.getElementById("screen-pause"),
       screenGameOver: document.getElementById("screen-gameover"),
       screenVictory: document.getElementById("screen-victory"),
       subMain: document.getElementById("menu-sub-main"),
       subInstructions: document.getElementById("menu-sub-instructions"),
       subCredits: document.getElementById("menu-sub-credits"),
+      menuProgressBadge: document.getElementById("menu-progress-badge"),
+      levelsProgressBadge: document.getElementById("levels-progress-badge"),
+      levelCardsGrid: document.getElementById("level-cards-grid"),
+      completeBadge: document.getElementById("complete-badge"),
+      completeHeading: document.getElementById("complete-heading"),
+      completeUnlockNote: document.getElementById("complete-unlock-note"),
+      completeStats: document.getElementById("complete-stats"),
+      pauseLevel: document.getElementById("pause-level"),
       pauseStats: document.getElementById("pause-stats"),
+      gameOverLevel: document.getElementById("gameover-level"),
       gameOverReason: document.getElementById("gameover-reason"),
       gameOverStats: document.getElementById("gameover-stats"),
+      victoryLevel: document.getElementById("victory-level"),
       victoryMessage: document.getElementById("victory-message"),
       victoryStats: document.getElementById("victory-stats"),
       btnPlay: document.getElementById("btn-play"),
+      btnLevelSelect: document.getElementById("btn-level-select"),
       btnInstructions: document.getElementById("btn-instructions"),
       btnCredits: document.getElementById("btn-credits"),
       btnInstructionsBack: document.getElementById("btn-instructions-back"),
       btnCreditsBack: document.getElementById("btn-credits-back"),
+      btnLevelsBack: document.getElementById("btn-levels-back"),
+      btnContinue: document.getElementById("btn-continue"),
+      btnCompleteReplay: document.getElementById("btn-complete-replay"),
+      btnCompleteLevels: document.getElementById("btn-complete-levels"),
+      btnCompleteMenu: document.getElementById("btn-complete-menu"),
       btnResume: document.getElementById("btn-resume"),
       btnPauseRestart: document.getElementById("btn-pause-restart"),
+      btnPauseLevels: document.getElementById("btn-pause-levels"),
       btnPauseMenu: document.getElementById("btn-pause-menu"),
       btnRetry: document.getElementById("btn-retry"),
+      btnGameOverLevels: document.getElementById("btn-gameover-levels"),
       btnGameOverMenu: document.getElementById("btn-gameover-menu"),
       btnVictoryRestart: document.getElementById("btn-victory-restart"),
+      btnVictoryLevels: document.getElementById("btn-victory-levels"),
       btnVictoryMenu: document.getElementById("btn-victory-menu")
     };
+  }
+
+  /**
+   * Renders the five level cards inside the Level Selection grid when running in a browser DOM.
+   */
+  function renderLevelSelectCards() {
+    const ui = engine.ui;
+    if (!ui || !ui.levelCardsGrid || typeof document.createElement !== "function") {
+      return;
+    }
+
+    const grid = ui.levelCardsGrid;
+    grid.innerHTML = "";
+
+    for (let i = 0; i < LEVELS.length; i++) {
+      const lvl = LEVELS[i];
+      const isLocked = lvl.number > engine.progress.unlockedLevel;
+      const isCompleted = engine.progress.completedLevels.includes(lvl.number);
+
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "level-card" +
+        (isLocked ? " level-card--locked" : isCompleted ? " level-card--completed" : "");
+      card.disabled = isLocked;
+      card.dataset.levelNumber = String(lvl.number);
+
+      const statusText = isLocked ? "LOCKED" : isCompleted ? "COMPLETED" : "UNLOCKED";
+      const actionText = isLocked
+        ? `Complete Level ${lvl.number - 1} to unlock`
+        : isCompleted
+          ? "Replay Chamber"
+          : "Enter Chamber";
+
+      card.innerHTML =
+        `<div class="level-card__top">` +
+          `<span class="level-card__num">LEVEL ${lvl.number} / ${LEVELS.length}</span>` +
+          `<span class="level-card__status">${statusText}</span>` +
+        `</div>` +
+        `<div class="level-card__title">${lvl.name}</div>` +
+        `<div class="level-card__diff">Difficulty: ${lvl.difficulty}</div>` +
+        `<div class="level-card__action">${actionText}</div>`;
+
+      if (!isLocked) {
+        card.addEventListener("click", (event) => {
+          if (event && event.currentTarget && typeof event.currentTarget.blur === "function") {
+            event.currentTarget.blur();
+          }
+          startLevel(lvl.number);
+        });
+      }
+
+      grid.appendChild(card);
+    }
   }
 
   /**
@@ -4323,6 +4453,8 @@
     const cur = engine.state.current;
     const screenMap = [
       [ui.screenMenu, cur === GAME_STATES.MENU],
+      [ui.screenLevels, cur === GAME_STATES.LEVEL_SELECT],
+      [ui.screenLevelComplete, cur === GAME_STATES.LEVEL_COMPLETE],
       [ui.screenPause, cur === GAME_STATES.PAUSED],
       [ui.screenGameOver, cur === GAME_STATES.GAME_OVER],
       [ui.screenVictory, cur === GAME_STATES.VICTORY]
@@ -4357,13 +4489,46 @@
       }
     }
 
+    if (cur === GAME_STATES.LEVEL_SELECT) {
+      renderLevelSelectCards();
+    }
+
+    const level = getCurrentLevel();
     const solvedCount = engine.puzzles ? engine.puzzles.solvedCount : 0;
-    const totalCount = engine.puzzles ? engine.puzzles.stages.length : 3;
-    const bp = engine.blueprint ? getBlueprintProgress(engine.blueprint) : { completed: 0, total: 5 };
+    const totalCount = engine.puzzles ? engine.puzzles.stages.length : 1;
+    const bp = engine.blueprint ? getBlueprintProgress(engine.blueprint) : { completed: 0, total: 3 };
     const statsText = `Circuits Solved: ${solvedCount} / ${totalCount}  ·  Blueprint: ${bp.completed} / ${bp.total}  ·  Time: ${formatRunTime(engine.runElapsed)}`;
 
+    if (ui.menuProgressBadge) {
+      ui.menuProgressBadge.textContent = `PROGRESS · LEVEL ${engine.progress.unlockedLevel} / ${LEVELS.length} UNLOCKED`;
+    }
+    if (ui.levelsProgressBadge) {
+      ui.levelsProgressBadge.textContent = `QUARRY EXPEDITION · LEVEL ${engine.progress.unlockedLevel} / ${LEVELS.length} UNLOCKED`;
+    }
+    if (ui.pauseLevel) {
+      ui.pauseLevel.textContent = `LEVEL ${level.number} / ${LEVELS.length} · ${level.name}`;
+    }
     if (ui.pauseStats) {
       ui.pauseStats.textContent = statsText;
+    }
+    if (ui.completeBadge) {
+      ui.completeBadge.textContent = `LEVEL ${level.number} / ${LEVELS.length} COMPLETE`;
+    }
+    if (ui.completeHeading) {
+      ui.completeHeading.textContent = level.name;
+    }
+    if (ui.completeUnlockNote) {
+      const nextLvl = getLevelByNumber(Math.min(LEVELS.length, level.number + 1));
+      ui.completeUnlockNote.textContent =
+        level.number < LEVELS.length
+          ? `Next Chamber Unlocked: Level ${nextLvl.number} — ${nextLvl.name}`
+          : "All chambers unlocked!";
+    }
+    if (ui.completeStats) {
+      ui.completeStats.textContent = statsText;
+    }
+    if (ui.gameOverLevel) {
+      ui.gameOverLevel.textContent = `LEVEL ${level.number} / ${LEVELS.length} · ${level.name}`;
     }
     if (ui.gameOverReason) {
       ui.gameOverReason.textContent =
@@ -4371,6 +4536,9 @@
     }
     if (ui.gameOverStats) {
       ui.gameOverStats.textContent = statsText;
+    }
+    if (ui.victoryLevel) {
+      ui.victoryLevel.textContent = `LEVEL ${LEVELS.length} / ${LEVELS.length} · THE OBSIDIAN CORE`;
     }
     if (ui.victoryMessage && engine.outcome.reason) {
       ui.victoryMessage.textContent = engine.outcome.reason;
@@ -4381,7 +4549,7 @@
   }
 
   /**
-   * Resets all interactive quarry entities cleanly for a fresh gameplay run without recreating loops/listeners.
+   * Resets all interactive quarry entities cleanly for the current level without recreating loops/listeners.
    */
   function resetGameplaySession() {
     engine.totalTime = 0;
@@ -4401,9 +4569,41 @@
     resetInputState();
   }
 
-  function startNewGame() {
+  /**
+   * Loads and starts a specific unlocked level without erasing existing unlock progress.
+   * @param {number} levelNumber
+   * @returns {boolean}
+   */
+  function startLevel(levelNumber) {
+    const num = Number(levelNumber);
+    if (!Number.isInteger(num) || num < 1 || num > LEVELS.length) {
+      return false;
+    }
+    if (num > engine.progress.unlockedLevel) {
+      return false;
+    }
+    engine.currentLevelNumber = num;
     resetGameplaySession();
     setState(GAME_STATES.PLAYING);
+    return true;
+  }
+
+  function startNewGame() {
+    const targetLevel =
+      engine.currentLevelNumber >= 1 && engine.currentLevelNumber <= engine.progress.unlockedLevel
+        ? engine.currentLevelNumber
+        : engine.progress.unlockedLevel;
+    startLevel(targetLevel);
+  }
+
+  function openLevelSelect(returnState) {
+    engine.levelSelectReturnState = returnState || engine.state.current || GAME_STATES.MENU;
+    setState(GAME_STATES.LEVEL_SELECT);
+  }
+
+  function continueToNextLevel() {
+    const nextLevel = Math.min(LEVELS.length, engine.currentLevelNumber + 1);
+    startLevel(nextLevel);
   }
 
   function pauseGame() {
@@ -4434,7 +4634,37 @@
   }
 
   /**
-   * Registers click listeners for Menu, Pause, Game Over, and Victory buttons once.
+   * Marks the active level completed, unlocks the next chamber, persists progress, and opens Complete/Victory screen.
+   */
+  function completeCurrentLevel() {
+    const lvlNum = engine.currentLevelNumber;
+    if (!engine.progress.completedLevels.includes(lvlNum)) {
+      engine.progress.completedLevels.push(lvlNum);
+    }
+    if (lvlNum < LEVELS.length && engine.progress.unlockedLevel < lvlNum + 1) {
+      engine.progress.unlockedLevel = lvlNum + 1;
+    }
+    saveProgress();
+
+    if (lvlNum >= LEVELS.length) {
+      engine.outcome = {
+        type: "victory",
+        reason: "All Obsidian Pantograph chambers converged across time and glass!",
+        elapsedSeconds: engine.runElapsed
+      };
+      setState(GAME_STATES.VICTORY);
+    } else {
+      engine.outcome = {
+        type: "level_complete",
+        reason: `${getCurrentLevel().name} cleared!`,
+        elapsedSeconds: engine.runElapsed
+      };
+      setState(GAME_STATES.LEVEL_COMPLETE);
+    }
+  }
+
+  /**
+   * Registers click listeners for Menu, Level Select, Level Complete, Pause, Game Over, and Victory buttons once.
    */
   function setupOverlayListeners() {
     cacheOverlayDom();
@@ -4456,42 +4686,51 @@
     }
 
     bind(ui.btnPlay, startNewGame);
+    bind(ui.btnLevelSelect, () => openLevelSelect(GAME_STATES.MENU));
     bind(ui.btnInstructions, () => setMenuSubscreen("instructions"));
     bind(ui.btnCredits, () => setMenuSubscreen("credits"));
     bind(ui.btnInstructionsBack, () => setMenuSubscreen("main"));
     bind(ui.btnCreditsBack, () => setMenuSubscreen("main"));
+    bind(ui.btnLevelsBack, () => setState(engine.levelSelectReturnState || GAME_STATES.MENU));
+    bind(ui.btnContinue, continueToNextLevel);
+    bind(ui.btnCompleteReplay, restartGame);
+    bind(ui.btnCompleteLevels, () => openLevelSelect(GAME_STATES.MENU));
+    bind(ui.btnCompleteMenu, returnToMainMenu);
     bind(ui.btnResume, resumeGame);
     bind(ui.btnPauseRestart, restartGame);
+    bind(ui.btnPauseLevels, () => openLevelSelect(GAME_STATES.PAUSED));
     bind(ui.btnPauseMenu, returnToMainMenu);
     bind(ui.btnRetry, retryGame);
+    bind(ui.btnGameOverLevels, () => openLevelSelect(GAME_STATES.MENU));
     bind(ui.btnGameOverMenu, returnToMainMenu);
     bind(ui.btnVictoryRestart, restartGame);
+    bind(ui.btnVictoryLevels, () => openLevelSelect(GAME_STATES.MENU));
     bind(ui.btnVictoryMenu, returnToMainMenu);
   }
 
   /**
-   * Evaluates win (all quarry puzzles converged) and loss (lava vent fall / echo collapse) conditions.
+   * Evaluates win (unlocked exit portal reached) and loss (lava vent fall / echo collapse) conditions.
    */
   function evaluateGameOutcome() {
     if (engine.state.current !== GAME_STATES.PLAYING) {
       return;
     }
 
-    if (engine.puzzles && engine.puzzles.allSolved) {
-      engine.outcome = {
-        type: "victory",
-        reason: "All Obsidian Pantograph conduits synchronized across time and glass!",
-        elapsedSeconds: engine.runElapsed
-      };
-      setState(GAME_STATES.VICTORY);
-      return;
+    const player = engine.player;
+    if (player && engine.exitPortal && engine.exitPortal.isOpen) {
+      const playerBox = getPlayerCollider(player);
+      engine.exitPortal.nearby = rectsOverlap(playerBox, engine.exitPortal);
+      if (engine.exitPortal.nearby) {
+        completeCurrentLevel();
+        return;
+      }
     }
 
-    const player = engine.player;
+    const hazards = getCurrentLevel().shadowHazards || [];
     if (player && !player.climb) {
       const playerBox = getPlayerCollider(player);
-      for (let i = 0; i < SHADOW_HAZARD_ZONES.length; i++) {
-        const hz = SHADOW_HAZARD_ZONES[i];
+      for (let i = 0; i < hazards.length; i++) {
+        const hz = hazards[i];
         const magmaPool = {
           x: hz.x + 6,
           y: PLAYER_PHYSICS.WORLD_GROUND_Y - 14,
@@ -4521,7 +4760,7 @@
   }
 
   /**
-   * Initializes canvas, listeners, initial state, and starts the single main loop.
+   * Initializes canvas, saved progression, listeners, initial state, and starts the single main loop.
    */
   function init() {
     engine.canvas = document.getElementById("game-canvas");
@@ -4534,6 +4773,8 @@
       return;
     }
 
+    loadProgress();
+    engine.currentLevelNumber = 1;
     resizeCanvas();
     createPlatforms();
     createAtmosphericParticles();
@@ -4880,8 +5121,9 @@
    * @param {CanvasRenderingContext2D} ctx
    */
   function renderLavaFissures(ctx) {
-    for (let i = 0; i < LAVA_FISSURES.length; i++) {
-      const fissure = LAVA_FISSURES[i];
+    const fissures = getCurrentLevel().lavaFissures || LAVA_FISSURES;
+    for (let i = 0; i < fissures.length; i++) {
+      const fissure = fissures[i];
       const pulse = 0.78 + 0.22 * Math.sin(engine.totalTime * 2.6 + fissure.phase);
       const midY = (fissure.topY + fissure.bottomY) * 0.5;
       const halfW = fissure.width * 0.5;
@@ -6391,13 +6633,13 @@
       ctx.strokeRect(plotRect.x, plotRect.y, plotRect.w, plotRect.h);
       ctx.setLineDash([]);
 
-      if (engine.state.current !== GAME_STATES.TITLE) {
+      if (engine.state.current !== GAME_STATES.MENU && engine.state.current !== GAME_STATES.LEVEL_SELECT) {
         ctx.fillStyle = `rgba(164, 236, 255, ${0.78 * pulse})`;
         ctx.font = '700 10.5px "Segoe UI", "Trebuchet MS", sans-serif';
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(
-          "PRESS [T] TO PROJECT BLUEPRINT (1:2.5)",
+          `PRESS [T] TO PROJECT BLUEPRINT (1:${bp.scaleFactor})`,
           slate.x + slate.w * 0.5,
           slate.y + slate.h * 0.5
         );
@@ -6460,7 +6702,7 @@
       ctx.fillStyle = `rgba(210, 252, 255, ${0.95 * pulse})`;
       ctx.font = '700 9.5px "Segoe UI", "Trebuchet MS", sans-serif';
       ctx.fillText(
-        "BLUEPRINT TRACED — 1:2.5 COMPLETE  [R: RESET]",
+        `BLUEPRINT TRACED — 1:${bp.scaleFactor} COMPLETE  [R: RESET]`,
         slate.x + slate.w * 0.5,
         footerY
       );
@@ -6512,10 +6754,14 @@
     };
     const { scale, offsetX, offsetY } = getWorldTransform(width, height);
 
-    const rayIndices = [0, 1, 4]; // Anchors A, B and Apex E
+    const rayCount = Math.min(3, bp.nodes.length);
     ctx.save();
-    for (let i = 0; i < rayIndices.length; i++) {
-      const node = bp.nodes[rayIndices[i]];
+    for (let i = 0; i < rayCount; i++) {
+      const nodeIdx = i === rayCount - 1 ? bp.nodes.length - 1 : i;
+      const node = bp.nodes[nodeIdx];
+      if (!node) {
+        continue;
+      }
       const src = projectBlueprintPoint(node, miniPlot);
       const dstWorld = projectBlueprintPoint(node, worldPlot);
       const dstX = offsetX + dstWorld.x * scale;
@@ -6625,158 +6871,168 @@
     const plate = sw.plate;
     const gate = sw.gate;
     const relay = sw.relay;
+    if (!plate && !gate && !relay) {
+      return;
+    }
+
     const pulse = 0.78 + 0.22 * Math.sin(engine.totalTime * 4.2);
 
     ctx.save();
 
-    // 1. Echo Pressure Plate on west-shelf.
-    const plateCenterX = plate.x + plate.w * 0.5;
-    const plateBaseY = plate.y + plate.h;
-    ctx.fillStyle = "#11101d";
-    ctx.strokeStyle = plate.active
-      ? "#d59eff"
-      : plate.playerInside
-        ? "rgba(182, 134, 255, 0.85)"
-        : "rgba(138, 96, 224, 0.55)";
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.roundRect(plate.x, plateBaseY - 7, plate.w, 8, 3);
-    ctx.fill();
-    ctx.stroke();
+    if (plate) {
+      // 1. Echo Pressure Plate.
+      const plateCenterX = plate.x + plate.w * 0.5;
+      const plateBaseY = plate.y + plate.h;
+      ctx.fillStyle = "#11101d";
+      ctx.strokeStyle = plate.active
+        ? "#d59eff"
+        : plate.playerInside
+          ? "rgba(182, 134, 255, 0.85)"
+          : "rgba(138, 96, 224, 0.55)";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(plate.x, plateBaseY - 7, plate.w, 8, 3);
+      ctx.fill();
+      ctx.stroke();
 
-    // Top pressure cap (depresses slightly when active).
-    const pressOffset = plate.active ? 2.5 : 0;
-    ctx.fillStyle = plate.active
-      ? `rgba(182, 114, 255, ${0.88 * pulse})`
-      : "rgba(122, 82, 206, 0.45)";
-    ctx.fillRect(plate.x + 6, plateBaseY - 10 + pressOffset, plate.w - 12, 3.5);
-
-    // Label / guidance above echo plate.
-    if (plate.playerInside && !plate.active) {
-      renderKeyPromptBadge(ctx, plateCenterX, plateBaseY - 22, "3s", "WAIT FOR SHADOW", "purple");
-    } else {
+      // Top pressure cap (depresses slightly when active).
+      const pressOffset = plate.active ? 2.5 : 0;
       ctx.fillStyle = plate.active
-        ? "#eedbff"
-        : "rgba(196, 166, 248, 0.78)";
-      ctx.font = '700 8.5px "Consolas", "Courier New", monospace';
+        ? `rgba(182, 114, 255, ${0.88 * pulse})`
+        : "rgba(122, 82, 206, 0.45)";
+      ctx.fillRect(plate.x + 6, plateBaseY - 10 + pressOffset, plate.w - 12, 3.5);
+
+      // Label / guidance above echo plate.
+      if (plate.playerInside && !plate.active) {
+        renderKeyPromptBadge(ctx, plateCenterX, plateBaseY - 22, "3s", "WAIT FOR SHADOW", "purple");
+      } else {
+        ctx.fillStyle = plate.active
+          ? "#eedbff"
+          : "rgba(196, 166, 248, 0.78)";
+        ctx.font = '700 8.5px "Consolas", "Courier New", monospace';
+        ctx.textAlign = "center";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(
+          plate.active ? "ECHO ACTIVE" : "ECHO PAD",
+          plateCenterX,
+          plateBaseY - 13
+        );
+      }
+
+      // 2. Energy tether from Echo Plate to Vault Gate while open.
+      if (gate && gate.openProgress > 0.05) {
+        const gateMidY = gate.y + gate.h * 0.5;
+        const beamGrad = ctx.createLinearGradient(plateCenterX, plateBaseY - 8, gate.x, gateMidY);
+        beamGrad.addColorStop(0, `rgba(184, 118, 255, ${0.55 * gate.openProgress})`);
+        beamGrad.addColorStop(0.5, `rgba(92, 218, 255, ${0.42 * gate.openProgress})`);
+        beamGrad.addColorStop(1, `rgba(184, 118, 255, ${0.65 * gate.openProgress})`);
+        ctx.strokeStyle = beamGrad;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 5]);
+        ctx.beginPath();
+        ctx.moveTo(plateCenterX, plateBaseY - 8);
+        ctx.quadraticCurveTo(
+          (plateCenterX + gate.x) * 0.5,
+          Math.max(plateBaseY, gateMidY) + 34,
+          gate.x,
+          gateMidY
+        );
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+
+    if (gate) {
+      // 3. Vault Resonance Barrier Gate.
+      const closedRatio = 1 - gate.openProgress;
+      const gateMidX = gate.x + gate.w * 0.5;
+
+      // Top & bottom emitter pylons.
+      ctx.fillStyle = PALETTE.mechSteelMid;
+      ctx.strokeStyle = gate.isOpen ? "rgba(102, 234, 255, 0.75)" : "rgba(176, 114, 255, 0.75)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(gate.x - 2, gate.y, gate.w + 4, 8, 2);
+      ctx.roundRect(gate.x - 2, gate.y + gate.h - 8, gate.w + 4, 8, 2);
+      ctx.fill();
+      ctx.stroke();
+
+      if (closedRatio > 0.03) {
+        const fieldTop = gate.y + 8;
+        const fieldH = (gate.h - 16) * closedRatio;
+
+        const fieldGrad = ctx.createLinearGradient(gate.x, fieldTop, gate.x + gate.w, fieldTop);
+        fieldGrad.addColorStop(0, `rgba(138, 72, 240, ${0.22 * closedRatio})`);
+        fieldGrad.addColorStop(0.5, `rgba(196, 134, 255, ${0.68 * closedRatio * pulse})`);
+        fieldGrad.addColorStop(1, `rgba(92, 218, 255, ${0.25 * closedRatio})`);
+        ctx.fillStyle = fieldGrad;
+        ctx.fillRect(gate.x + 2, fieldTop, gate.w - 4, fieldH);
+
+        ctx.strokeStyle = `rgba(218, 178, 255, ${0.85 * closedRatio * pulse})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(gateMidX, fieldTop);
+        ctx.lineTo(gateMidX, fieldTop + fieldH);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = gate.isOpen ? "#9ef4ff" : "#dfbaff";
+      ctx.font = '700 8px "Consolas", "Courier New", monospace';
       ctx.textAlign = "center";
       ctx.textBaseline = "bottom";
       ctx.fillText(
-        plate.active ? "ECHO ACTIVE" : "ECHO PAD",
-        plateCenterX,
-        plateBaseY - 13
+        gate.isOpen ? `OPEN ${gate.holdTimer.toFixed(1)}s` : "ECHO GATE",
+        gateMidX,
+        gate.y - 4
       );
     }
 
-    // 2. Energy tether from Echo Plate to Vault Gate while open.
-    if (gate.openProgress > 0.05) {
-      const gateMidY = gate.y + gate.h * 0.5;
-      const beamGrad = ctx.createLinearGradient(plateCenterX, plateBaseY - 8, gate.x, gateMidY);
-      beamGrad.addColorStop(0, `rgba(184, 118, 255, ${0.55 * gate.openProgress})`);
-      beamGrad.addColorStop(0.5, `rgba(92, 218, 255, ${0.42 * gate.openProgress})`);
-      beamGrad.addColorStop(1, `rgba(184, 118, 255, ${0.65 * gate.openProgress})`);
-      ctx.strokeStyle = beamGrad;
-      ctx.lineWidth = 2;
-      ctx.setLineDash([6, 5]);
+    if (relay) {
+      // 4. Vault Echo Relay Crystal.
+      const rx = relay.x + relay.w * 0.5;
+      const ry = relay.y + relay.h;
+      ctx.fillStyle = PALETTE.mechSteelMid;
+      ctx.strokeStyle = relay.activated ? "rgba(102, 238, 255, 0.8)" : "rgba(164, 108, 242, 0.55)";
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.moveTo(plateCenterX, plateBaseY - 8);
-      ctx.quadraticCurveTo(
-        (plateCenterX + gate.x) * 0.5,
-        Math.max(plateBaseY, gateMidY) + 34,
-        gate.x,
-        gateMidY
-      );
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-
-    // 3. Vault Resonance Barrier Gate on center-low-right.
-    const closedRatio = 1 - gate.openProgress;
-    const gateMidX = gate.x + gate.w * 0.5;
-
-    // Top & bottom emitter pylons.
-    ctx.fillStyle = PALETTE.mechSteelMid;
-    ctx.strokeStyle = gate.isOpen ? "rgba(102, 234, 255, 0.75)" : "rgba(176, 114, 255, 0.75)";
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.roundRect(gate.x - 2, gate.y, gate.w + 4, 8, 2);
-    ctx.roundRect(gate.x - 2, gate.y + gate.h - 8, gate.w + 4, 8, 2);
-    ctx.fill();
-    ctx.stroke();
-
-    if (closedRatio > 0.03) {
-      const fieldTop = gate.y + 8;
-      const fieldH = (gate.h - 16) * closedRatio;
-
-      const fieldGrad = ctx.createLinearGradient(gate.x, fieldTop, gate.x + gate.w, fieldTop);
-      fieldGrad.addColorStop(0, `rgba(138, 72, 240, ${0.22 * closedRatio})`);
-      fieldGrad.addColorStop(0.5, `rgba(196, 134, 255, ${0.68 * closedRatio * pulse})`);
-      fieldGrad.addColorStop(1, `rgba(92, 218, 255, ${0.25 * closedRatio})`);
-      ctx.fillStyle = fieldGrad;
-      ctx.fillRect(gate.x + 2, fieldTop, gate.w - 4, fieldH);
-
-      ctx.strokeStyle = `rgba(218, 178, 255, ${0.85 * closedRatio * pulse})`;
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(gateMidX, fieldTop);
-      ctx.lineTo(gateMidX, fieldTop + fieldH);
-      ctx.stroke();
-    }
-
-    ctx.fillStyle = gate.isOpen ? "#9ef4ff" : "#dfbaff";
-    ctx.font = '700 8px "Consolas", "Courier New", monospace';
-    ctx.textAlign = "center";
-    ctx.textBaseline = "bottom";
-    ctx.fillText(
-      gate.isOpen ? `OPEN ${gate.holdTimer.toFixed(1)}s` : "ECHO GATE",
-      gateMidX,
-      gate.y - 4
-    );
-
-    // 4. Vault Echo Relay Crystal behind the gate on center-low-right.
-    const rx = relay.x + relay.w * 0.5;
-    const ry = relay.y + relay.h;
-    ctx.fillStyle = PALETTE.mechSteelMid;
-    ctx.strokeStyle = relay.activated ? "rgba(102, 238, 255, 0.8)" : "rgba(164, 108, 242, 0.55)";
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(rx - 14, ry);
-    ctx.lineTo(rx - 9, ry - 12);
-    ctx.lineTo(rx + 9, ry - 12);
-    ctx.lineTo(rx + 14, ry);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    const floatY = ry - 25 + Math.sin(engine.totalTime * 2.8) * 2.5;
-    if (relay.activated) {
-      const relayGlow = ctx.createRadialGradient(rx, floatY, 2, rx, floatY, 24);
-      relayGlow.addColorStop(0, `rgba(116, 240, 255, ${0.58 * pulse})`);
-      relayGlow.addColorStop(0.6, `rgba(176, 114, 255, ${0.28 * pulse})`);
-      relayGlow.addColorStop(1, "rgba(0, 0, 0, 0)");
-      ctx.fillStyle = relayGlow;
-      ctx.beginPath();
-      ctx.arc(rx, floatY, 24, 0, Math.PI * 2);
+      ctx.moveTo(rx - 14, ry);
+      ctx.lineTo(rx - 9, ry - 12);
+      ctx.lineTo(rx + 9, ry - 12);
+      ctx.lineTo(rx + 14, ry);
+      ctx.closePath();
       ctx.fill();
+      ctx.stroke();
+
+      const floatY = ry - 25 + Math.sin(engine.totalTime * 2.8) * 2.5;
+      if (relay.activated) {
+        const relayGlow = ctx.createRadialGradient(rx, floatY, 2, rx, floatY, 24);
+        relayGlow.addColorStop(0, `rgba(116, 240, 255, ${0.58 * pulse})`);
+        relayGlow.addColorStop(0.6, `rgba(176, 114, 255, ${0.28 * pulse})`);
+        relayGlow.addColorStop(1, "rgba(0, 0, 0, 0)");
+        ctx.fillStyle = relayGlow;
+        ctx.beginPath();
+        ctx.arc(rx, floatY, 24, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = relay.activated ? "#c8f9ff" : "rgba(142, 96, 224, 0.55)";
+      ctx.strokeStyle = relay.activated ? "#42d8ff" : "rgba(188, 138, 255, 0.85)";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(rx, floatY - 11);
+      ctx.lineTo(rx + 8, floatY);
+      ctx.lineTo(rx, floatY + 11);
+      ctx.lineTo(rx - 8, floatY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = relay.activated ? "#c8fbff" : "rgba(196, 166, 248, 0.78)";
+      ctx.font = '700 8px "Consolas", "Courier New", monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(relay.activated ? "RELAY LOCKED" : "ECHO RELAY", rx, floatY - 14);
     }
-
-    ctx.fillStyle = relay.activated ? "#c8f9ff" : "rgba(142, 96, 224, 0.55)";
-    ctx.strokeStyle = relay.activated ? "#42d8ff" : "rgba(188, 138, 255, 0.85)";
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(rx, floatY - 11);
-    ctx.lineTo(rx + 8, floatY);
-    ctx.lineTo(rx, floatY + 11);
-    ctx.lineTo(rx - 8, floatY);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = relay.activated ? "#c8fbff" : "rgba(196, 166, 248, 0.78)";
-    ctx.font = '700 8px "Consolas", "Courier New", monospace';
-    ctx.textAlign = "center";
-    ctx.textBaseline = "bottom";
-    ctx.fillText(relay.activated ? "RELAY LOCKED" : "ECHO RELAY", rx, floatY - 14);
 
     ctx.restore();
   }
@@ -6849,23 +7105,46 @@
 
     const pulse = 0.72 + 0.28 * Math.sin(engine.totalTime * 3.8);
     const dashOffset = -engine.totalTime * 28;
-    const swWest = findPuzzleItemById(pz.switches, "switch-west");
-    const plateWest = findPuzzleItemById(pz.plates, "plate-center-left");
-    const liftWest = findPuzzleItemById(pz.movingPlatforms, "move-lift-west");
-    const stage1 = findPuzzleItemById(pz.stages, "west-conduit");
 
-    const nodeApex = findPuzzleItemById(pz.nodes, "node-apex");
-    const skyBridge = findPuzzleItemById(pz.movingPlatforms, "move-sky-east");
-    const stage2 = findPuzzleItemById(pz.stages, "blueprint-apex");
-
-    const swEast = findPuzzleItemById(pz.switches, "switch-east");
-    const padEast = findPuzzleItemById(pz.plates, "shadow-plate-east");
-    const nodeEast = findPuzzleItemById(pz.nodes, "node-east");
-    const stage3 = findPuzzleItemById(pz.stages, "east-convergence");
-
-    const pantWest = engine.pantographs.find((p) => p.id === "west-pantograph");
-    const pantBridge = engine.pantographs.find((p) => p.id === "bridge-pantograph");
-    const pantEast = engine.pantographs.find((p) => p.id === "east-pantograph");
+    function resolveConduitPoint(type, id) {
+      if (type === "switch") {
+        const sw = findPuzzleItemById(pz.switches, id);
+        return sw ? { x: sw.x + sw.w * 0.5, y: sw.y + sw.h } : null;
+      }
+      if (type === "plate") {
+        const pl = findPuzzleItemById(pz.plates, id);
+        return pl ? { x: pl.x + pl.w * 0.5, y: pl.y + 8 } : null;
+      }
+      if (type === "node") {
+        const nd = findPuzzleItemById(pz.nodes, id);
+        return nd ? { x: nd.x + nd.w * 0.5, y: nd.y + nd.h * 0.65 } : null;
+      }
+      if (type === "moving") {
+        const mp = findPuzzleItemById(pz.movingPlatforms, id);
+        return mp ? { x: mp.x + mp.w * 0.5, y: mp.y + mp.h * 0.5 } : null;
+      }
+      if (type === "pantograph") {
+        const pt = engine.pantographs.find((p) => p.id === id);
+        return pt ? { x: pt.head.x, y: pt.head.y } : null;
+      }
+      if (type === "slate") {
+        const rect = getWorldBlueprintRect();
+        return { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 };
+      }
+      if (type === "shadowPlate" && engine.shadowWorld && engine.shadowWorld.plate) {
+        const pl = engine.shadowWorld.plate;
+        return { x: pl.x + pl.w * 0.5, y: pl.y + 8 };
+      }
+      if (type === "shadowRelay" && engine.shadowWorld && engine.shadowWorld.relay) {
+        const rl = engine.shadowWorld.relay;
+        return { x: rl.x + rl.w * 0.5, y: rl.y + rl.h * 0.5 };
+      }
+      if (type === "exit" && engine.exitPortal) {
+        const ex = engine.exitPortal;
+        return { x: ex.x + ex.w * 0.5, y: ex.y + ex.h * 0.5 };
+      }
+      return null;
+    }
 
     function drawLink(x1, y1, x2, y2, stateMode) {
       ctx.save();
@@ -6897,67 +7176,128 @@
       ctx.restore();
     }
 
-    // Circuit I: West Switch -> West Pantograph -> Lift Plate -> Moving Lift.
-    if (swWest && pantWest && plateWest && liftWest) {
-      const m1 = stage1 && stage1.solved ? "solved" : swWest.activated ? "primed" : "idle";
-      drawLink(swWest.x + swWest.w * 0.5, swWest.y + swWest.h, pantWest.head.x, pantWest.head.y, m1);
-      drawLink(pantWest.anchorA.x, pantWest.anchorA.y, plateWest.x + plateWest.w * 0.5, plateWest.y + 8, m1);
-      drawLink(
-        plateWest.x + plateWest.w * 0.5,
-        plateWest.y + 8,
-        liftWest.x + liftWest.w * 0.5,
-        liftWest.y + liftWest.h * 0.5,
-        stage1 && stage1.solved ? "solved" : "idle"
-      );
+    for (let i = 0; i < pz.stages.length; i++) {
+      const stage = pz.stages[i];
+      const links = stage.links || [];
+      let mode = "idle";
+      if (stage.solved) {
+        mode = "solved";
+      } else if (
+        (stage.reqs && stage.reqs.blueprintComplete && engine.blueprint && engine.blueprint.isComplete) ||
+        (stage.reqs && stage.reqs.switchId && findPuzzleItemById(pz.switches, stage.reqs.switchId)?.activated)
+      ) {
+        mode = "primed";
+      }
+
+      for (let j = 0; j < links.length; j++) {
+        const [tA, idA, tB, idB] = links[j];
+        const ptA = resolveConduitPoint(tA, idA);
+        const ptB = resolveConduitPoint(tB, idB);
+        if (ptA && ptB) {
+          drawLink(ptA.x, ptA.y, ptB.x, ptB.y, mode);
+        }
+      }
     }
 
-    // Circuit II: Blueprint Slate + Bridge Pantograph -> Apex Node -> Sky-Bridge.
-    if (nodeApex && skyBridge && pantBridge) {
-      const slateRect = getWorldBlueprintRect();
-      const bpComplete = Boolean(engine.blueprint && engine.blueprint.isComplete);
-      const m2 = stage2 && stage2.solved ? "solved" : bpComplete ? "primed" : "idle";
-      drawLink(
-        slateRect.x + slateRect.w * 0.5,
-        slateRect.y,
-        nodeApex.x + nodeApex.w * 0.5,
-        nodeApex.y + nodeApex.h,
-        m2
-      );
-      drawLink(
-        pantBridge.head.x,
-        pantBridge.head.y,
-        slateRect.x + slateRect.w,
-        slateRect.y + slateRect.h * 0.68,
-        m2
-      );
-      drawLink(
-        nodeApex.x + nodeApex.w,
-        nodeApex.y + nodeApex.h * 0.5,
-        skyBridge.x,
-        skyBridge.y + skyBridge.h * 0.5,
-        stage2 && stage2.solved ? "solved" : "idle"
-      );
+    // Harmonic convergence beams into the Exit Portal once all stage circuits are solved.
+    if (pz.allSolved && engine.exitPortal) {
+      const ex = engine.exitPortal;
+      const exCenter = { x: ex.x + ex.w * 0.5, y: ex.y + ex.h * 0.45 };
+      for (let i = 0; i < engine.pantographs.length; i++) {
+        const p = engine.pantographs[i];
+        drawLink(p.head.x, p.head.y, exCenter.x, exCenter.y, "solved");
+      }
+    }
+  }
+
+  /**
+   * Renders the chamber Exit Portal (locked orange seal vs radiant cyan/purple vortex when open).
+   * @param {CanvasRenderingContext2D} ctx
+   */
+  function renderExitPortal(ctx) {
+    const portal = engine.exitPortal;
+    if (!portal) {
+      return;
     }
 
-    // Circuit III: East Switch -> East Pantograph -> Shadow Pad -> East Conduit Node.
-    if (swEast && pantEast && padEast && nodeEast) {
-      const m3 = stage3 && stage3.solved ? "solved" : swEast.activated ? "primed" : "idle";
-      drawLink(swEast.x + swEast.w * 0.5, swEast.y + swEast.h, pantEast.head.x, pantEast.head.y, m3);
-      drawLink(pantEast.anchorB.x, pantEast.anchorB.y, nodeEast.x + nodeEast.w * 0.5, nodeEast.y + nodeEast.h * 0.7, m3);
-      drawLink(
-        padEast.x + padEast.w * 0.5,
-        padEast.y + 8,
-        nodeEast.x + nodeEast.w * 0.5,
-        nodeEast.y + nodeEast.h * 0.65,
-        stage3 && stage3.solved ? "solved" : "idle"
-      );
+    const cx = portal.x + portal.w * 0.5;
+    const cy = portal.y + portal.h * 0.5;
+    const bottomY = portal.y + portal.h;
+    const pulse = 0.78 + 0.22 * Math.sin(engine.totalTime * 4.2);
+
+    ctx.save();
+
+    if (portal.isOpen) {
+      const aura = ctx.createRadialGradient(cx, cy, 4, cx, cy, 48);
+      aura.addColorStop(0, `rgba(128, 248, 255, ${0.58 * pulse})`);
+      aura.addColorStop(0.55, `rgba(176, 114, 255, ${0.32 * pulse})`);
+      aura.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 48, 0, Math.PI * 2);
+      ctx.fill();
     }
 
-    // Quarry Convergence Harmonic Beams once all 3 circuits are solved.
-    if (pz.allSolved && pantWest && pantBridge && pantEast && nodeApex) {
-      drawLink(pantWest.head.x, pantWest.head.y, nodeApex.x + nodeApex.w * 0.5, nodeApex.y + 14, "solved");
-      drawLink(pantEast.head.x, pantEast.head.y, nodeApex.x + nodeApex.w * 0.5, nodeApex.y + 14, "solved");
+    // Beveled obsidian gateway frame.
+    ctx.fillStyle = "#101524";
+    ctx.strokeStyle = portal.isOpen
+      ? `rgba(116, 246, 255, ${0.95 * pulse})`
+      : "rgba(255, 134, 62, 0.72)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(portal.x, bottomY);
+    ctx.lineTo(portal.x + 4, portal.y + 12);
+    ctx.lineTo(cx, portal.y);
+    ctx.lineTo(portal.x + portal.w - 4, portal.y + 12);
+    ctx.lineTo(portal.x + portal.w, bottomY);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner portal core.
+    const innerGrad = ctx.createLinearGradient(cx, portal.y + 10, cx, bottomY - 4);
+    if (portal.isOpen) {
+      innerGrad.addColorStop(0, `rgba(196, 252, 255, ${0.92 * pulse})`);
+      innerGrad.addColorStop(0.5, `rgba(74, 218, 255, ${0.78 * pulse})`);
+      innerGrad.addColorStop(1, `rgba(164, 96, 248, ${0.85 * pulse})`);
+    } else {
+      innerGrad.addColorStop(0, "rgba(42, 20, 18, 0.85)");
+      innerGrad.addColorStop(1, "rgba(18, 12, 16, 0.92)");
     }
+
+    ctx.fillStyle = innerGrad;
+    ctx.beginPath();
+    ctx.moveTo(portal.x + 8, bottomY - 4);
+    ctx.lineTo(portal.x + 11, portal.y + 16);
+    ctx.lineTo(cx, portal.y + 8);
+    ctx.lineTo(portal.x + portal.w - 11, portal.y + 16);
+    ctx.lineTo(portal.x + portal.w - 8, bottomY - 4);
+    ctx.closePath();
+    ctx.fill();
+
+    if (!portal.isOpen) {
+      // Crossed orange lock bars while objectives remain.
+      ctx.strokeStyle = "rgba(255, 134, 62, 0.75)";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(portal.x + 12, portal.y + 20);
+      ctx.lineTo(portal.x + portal.w - 12, bottomY - 10);
+      ctx.moveTo(portal.x + portal.w - 12, portal.y + 20);
+      ctx.lineTo(portal.x + 12, bottomY - 10);
+      ctx.stroke();
+    }
+
+    if (portal.isOpen) {
+      renderKeyPromptBadge(ctx, cx, portal.y - 16, "EXIT", "ENTER CHAMBER PORTAL", "cyan");
+    } else {
+      ctx.fillStyle = "rgba(255, 174, 114, 0.9)";
+      ctx.font = '700 8px "Consolas", "Courier New", monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.fillText("EXIT LOCKED", cx, portal.y - 5);
+    }
+
+    ctx.restore();
   }
 
   /**
@@ -7294,6 +7634,7 @@
     renderGlassFragmentsAndSparks(ctx);
     renderShadowMechanisms(ctx);
     renderPuzzleMechanisms(ctx);
+    renderExitPortal(ctx);
     renderPantographs(ctx);
     renderShadowTrail(ctx);
     renderShadowCharacter(ctx, engine.shadow);
@@ -8409,12 +8750,19 @@
 
     if (sw) {
       ctx.textAlign = "right";
-      ctx.fillStyle = sw.gate.isOpen ? "#9ef4ff" : "rgba(192, 168, 232, 0.8)";
-      ctx.fillText(
-        `G:${sw.gate.isOpen ? "OPEN" : "LOCK"} · R:${sw.relay.activated ? "ON" : "OFF"}`,
-        rect.x + rect.w - 10,
-        rect.y + 40
-      );
+      if (sw.gate || sw.relay) {
+        const gOpen = sw.gate && sw.gate.isOpen;
+        const rOn = sw.relay && sw.relay.activated;
+        ctx.fillStyle = gOpen ? "#9ef4ff" : "rgba(192, 168, 232, 0.8)";
+        ctx.fillText(
+          `G:${gOpen ? "OPEN" : "LOCK"} · R:${rOn ? "ON" : "OFF"}`,
+          rect.x + rect.w - 10,
+          rect.y + 40
+        );
+      } else {
+        ctx.fillStyle = shadow.active ? "#d8b4ff" : "rgba(192, 168, 232, 0.8)";
+        ctx.fillText(shadow.active ? "ECHO REPLAY" : "CHARGING", rect.x + rect.w - 10, rect.y + 40);
+      }
 
       ctx.textAlign = "left";
       ctx.fillStyle = inHazard ? "#ffb478" : "rgba(176, 152, 224, 0.78)";
@@ -8494,13 +8842,14 @@
     const smoothRatio = hud ? hud.puzzleProgressSmooth : pz.solvedCount / pz.stages.length;
 
     const activeStage = pz.stages.find((s) => !s.solved) || null;
+    const level = getCurrentLevel();
     const statusText = pz.allSolved
-      ? "ALL CIRCUITS CONVERGED"
+      ? "EXIT PORTAL OPEN!"
       : activeStage
         ? activeStage.title
-        : "QUARRY CONDUITS";
+        : level.name;
     const hintText = pz.allSolved
-      ? "Quarry Pantograph Array Solved!"
+      ? `Reach the glowing Exit Portal to clear Level ${level.number}!`
       : activeStage
         ? activeStage.hint
         : "";
@@ -8522,7 +8871,7 @@
     ctx.font = '700 9px "Segoe UI", "Trebuchet MS", sans-serif';
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText("QUARRY PUZZLES", rect.x + 10, rect.y + 13);
+    ctx.fillText(`LEVEL ${level.number}/${LEVELS.length}`, rect.x + 10, rect.y + 13);
 
     ctx.fillStyle = pz.allSolved ? "#9ef4ff" : "#c6adff";
     ctx.font = '700 9px "Consolas", "Courier New", monospace';
@@ -8636,7 +8985,7 @@
       renderTitleScreen(ctx, engine.width, engine.height);
     }
 
-    if (cur !== GAME_STATES.MENU && cur !== GAME_STATES.BOOT) {
+    if (cur !== GAME_STATES.MENU && cur !== GAME_STATES.LEVEL_SELECT && cur !== GAME_STATES.BOOT) {
       renderMiniatureBlueprintUI(ctx, engine.width, engine.height);
       renderPlayerStatusPanel(ctx, engine.width, engine.height);
       renderShadowStatusUI(ctx, engine.width, engine.height);
@@ -8654,6 +9003,9 @@
     getState: () => engine.state.current,
     setState,
     startNewGame,
+    startLevel,
+    openLevelSelect,
+    continueToNextLevel,
     pauseGame,
     resumeGame,
     restartGame,
@@ -8661,6 +9013,13 @@
     returnToMainMenu,
     setMenuSubscreen,
     getMenuSubscreen: () => engine.menuSubscreen,
+    getLevel: () => getCurrentLevel(),
+    getLevels: () => LEVELS,
+    getProgress: () => ({
+      unlockedLevel: engine.progress.unlockedLevel,
+      completedLevels: engine.progress.completedLevels.slice()
+    }),
+    getExitPortal: () => (engine.exitPortal ? { ...engine.exitPortal } : null),
     getOutcome: () => ({ ...engine.outcome }),
     getPlayer: () =>
       engine.player
@@ -8716,10 +9075,10 @@
             hazardHits: engine.shadowWorld.hazardHits,
             activeHazardId: engine.shadowWorld.activeHazardId,
             feedbackMessage: engine.shadowWorld.feedbackMessage,
-            plateActive: engine.shadowWorld.plate.active,
-            gateOpen: engine.shadowWorld.gate.isOpen,
-            gateHoldTimer: engine.shadowWorld.gate.holdTimer,
-            relayActivated: engine.shadowWorld.relay.activated
+            plateActive: Boolean(engine.shadowWorld.plate && engine.shadowWorld.plate.active),
+            gateOpen: Boolean(engine.shadowWorld.gate && engine.shadowWorld.gate.isOpen),
+            gateHoldTimer: engine.shadowWorld.gate ? engine.shadowWorld.gate.holdTimer : 0,
+            relayActivated: Boolean(engine.shadowWorld.relay && engine.shadowWorld.relay.activated)
           }
         : null,
     getGlassState: () => ({
